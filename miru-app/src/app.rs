@@ -2407,8 +2407,11 @@ impl MiruPhotoApp {
         let en = self.lang == Lang::En;
         let Some(l) = self.doc.active_layer_ref() else {
             ui.label(
-                RichText::new(self.lang.t("画像を読み込んでください", "Open an image first"))
-                    .color(TEXT_MUTED),
+                RichText::new(
+                    self.lang
+                        .t("画像を読み込んでください", "Open an image first"),
+                )
+                .color(TEXT_MUTED),
             );
             return;
         };
@@ -2588,13 +2591,11 @@ impl MiruPhotoApp {
             let e_on = self.active_tool == ActiveTool::EllipseSelect;
             if ui
                 .add(
-                    egui::Button::new(
-                        RichText::new(self.lang.t("矩形", "Rect")).color(if r_on {
-                            BG_BASE
-                        } else {
-                            TEXT
-                        }),
-                    )
+                    egui::Button::new(RichText::new(self.lang.t("矩形", "Rect")).color(if r_on {
+                        BG_BASE
+                    } else {
+                        TEXT
+                    }))
                     .fill(if r_on { ACCENT } else { BG_WIDGET }),
                 )
                 .clicked()
@@ -2625,8 +2626,12 @@ impl MiruPhotoApp {
                 };
             }
         });
-        let sel_mask = self.lang.t("マスク化（選択範囲を残す）", "Convert to Mask (Keep)");
-        let sel_del = self.lang.t("選択範囲を削除（透過）", "Delete Selection (Alpha)");
+        let sel_mask = self
+            .lang
+            .t("マスク化（選択範囲を残す）", "Convert to Mask (Keep)");
+        let sel_del = self
+            .lang
+            .t("選択範囲を削除（透過）", "Delete Selection (Alpha)");
         let sel_fill = self.lang.t("選択範囲を塗りつぶし", "Fill Selection");
         egui::ComboBox::from_id_salt("sel_action")
             .selected_text(match self.select_action {
