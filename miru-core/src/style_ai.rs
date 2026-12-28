@@ -36,11 +36,33 @@ pub fn sanitize_username(username: &str) -> String {
     }
 }
 
+/// Cross-platform user home directory (`HOME` on Unix, `USERPROFILE` / `HOMEDRIVE`+`HOMEPATH` on Windows).
+pub fn user_home_dir() -> PathBuf {
+    if let Ok(h) = std::env::var("HOME") {
+        if !h.is_empty() {
+            return PathBuf::from(h);
+        }
+    }
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        if !up.is_empty() {
+            return PathBuf::from(up);
+        }
+    }
+    if let (Ok(d), Ok(p)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
+        if !d.is_empty() || !p.is_empty() {
+            return PathBuf::from(format!("{d}{p}"));
+        }
+    }
+    PathBuf::from(".")
+}
+
+/// Cross-platform application data directory (`<home>/.image_editor_data`).
+pub fn user_data_dir() -> PathBuf {
+    user_home_dir().join(".image_editor_data")
+}
+
 fn user_profile_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home)
-        .join(".image_editor_data")
-        .join("user_profiles")
+    user_data_dir().join("user_profiles")
 }
 
 pub fn profile_path_for(base_dir: &Path, username: &str) -> PathBuf {

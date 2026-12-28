@@ -38,8 +38,7 @@ impl AgentBridge {
         let port = listener.local_addr()?.port();
         let pid = std::process::id();
 
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        let data_dir = PathBuf::from(home).join(".image_editor_data");
+        let data_dir = miru_core::style_ai::user_data_dir();
         fs::create_dir_all(&data_dir)?;
         let state_path = data_dir.join("agent_bridge.json");
         let meta = json!({

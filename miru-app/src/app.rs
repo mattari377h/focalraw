@@ -3035,10 +3035,7 @@ fn collect_images_in_dir(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn prefs_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home)
-        .join(".image_editor_data")
-        .join("miru_rs_prefs.json")
+    miru_core::style_ai::user_data_dir().join("miru_rs_prefs.json")
 }
 
 fn load_prefs() -> (HashSet<PathBuf>, RawMode, u8, Lang) {
@@ -3108,9 +3105,7 @@ fn save_prefs(favs: &HashSet<PathBuf>, raw_mode: RawMode, jpeg_quality: u8, lang
 }
 
 fn default_shot_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home)
-        .join(".image_editor_data")
+    miru_core::style_ai::user_data_dir()
         .join("agent_shots")
         .join("latest_rs.png")
 }

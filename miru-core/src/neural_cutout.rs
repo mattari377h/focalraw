@@ -96,13 +96,7 @@ fn candidate_model_dirs() -> Vec<PathBuf> {
             dirs.push(parent.join("models"));
         }
     }
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(
-            PathBuf::from(home)
-                .join(".image_editor_data")
-                .join("models"),
-        );
-    }
+    dirs.push(crate::style_ai::user_data_dir().join("models"));
     dirs
 }
 
