@@ -23,15 +23,20 @@ Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust
 
 ## Neural Subject Cutout (`neural_cutout.rs`, Pure Rust `ort`)
 - **Zero Python runtime**: Runs ONNX models directly inside `focalraw` (`ort 2.0.0-rc.15`, telemetry explicitly disabled, CPU threads capped `1..=8`, zero runtime network downloads).
-- **4 selectable engines** (Tools tab dropdown or Bridge `auto_cutout` `{"mode": "auto"|"birefnet_hq"|"focalraw_v4"|"fast_kmeans"}`):
-  1. `auto`: Picks `BiRefNet-lite HQ` → `FocalRAW v4` → `Fast K-Means` based on installed models.
+- **5 selectable engines** (Tools tab dropdown or Bridge `auto_cutout` `{"mode": "auto"|"birefnet_hq"|"isnet_fast"|"focalraw_v4"|"fast_kmeans"}`):
+  1. `auto`: Picks `BiRefNet-lite HQ` → `ISNet 1024 (Fast HQ)` → `FocalRAW v4` → `Fast K-Means` based on installed models.
   2. `birefnet_hq`: `BiRefNet-lite` (`1024×1024`, ImageNet norm, auto sigmoid).
-  3. `focalraw_v4`: Custom refiner pipeline (`ISNet` + `MobileSAM` encoder + `focalraw_decoder_v4.onnx` + pure-Rust separable box-filter `fast_guided_filter`).
-  4. `fast_kmeans`: Zero-model border-color K-Means fallback (`~42–113 ms`).
+  3. `isnet_fast`: `ISNet-general-use` (`1024×1024`, direct high-res inference — skips `MobileSAM` + refiner + GF; structurally faster than `v4`/`v5` pipelines).
+  4. `focalraw_v4`: Legacy custom refiner pipeline (`ISNet` + `MobileSAM` encoder + `focalraw_decoder_v4.onnx` + pure-Rust `fast_guided_filter`).
+  5. `fast_kmeans`: Zero-model border-color K-Means fallback (`~42–113 ms`).
+- **Measured `DIS5K-TE1` fine-structure benchmark (`n=120`, original extracted resolution capped `max_side=1024`, `BF1(2px)`, marginal 1,000-resample bootstrap 95% CI — note: `ISNet` itself was pretrained on `DIS5K-TR`; `DIS5K-TE1` is the unseen holdout split)**:
+  - `isnet_fast` (`1024×1024`): IoU **`0.9216 [0.9055, 0.9356]`**, BF1 **`0.9326 [0.9192, 0.9439]`**, MAE **`0.0080 [0.0071, 0.0090]`** (`2.78–2.81 s` warm CPU, `n=3` post-cold; `py_iou=0.9980–0.9996` vs Python ORT).
+  - `focalraw_v4` (`256×256 + GF`): IoU `0.8610 [0.8274, 0.8917]`, BF1 `0.8560 [0.8330, 0.8796]`, MAE `0.0210 [0.0185, 0.0238]` (`3.89–4.98 s` warm CPU).
+  - Experimental `v5_gn` (`512×512`, `GroupNorm + accum=4`, single seed `377`, kept offline): IoU `0.9224 [0.9071, 0.9354]`, BF1 `0.9317 [0.9186, 0.9428]`, MAE `0.0091 [0.0080, 0.0101]` raw (`0.9129 / 0.9233 / 0.0135` with `GF r=4`). Not shipped because it requires `ISNet + MobileSAM` upstream without surpassing `isnet_fast` on this single-seed run.
 - **Portable model discovery**: `$FOCALRAW_MODELS_DIR` → `<exe_dir>/models/` → `~/.image_editor_data/models/`. Missing models automatically fall back to `fast_kmeans` without crashing (verified).
 - **Measured parity vs Python ORT (`n=4` test images: `camera_lens`, `bird_feathers`, `train_wires`, `portrait_hair`, Linux x86_64 CPU)**:
-  - `birefnet_hq` vs Python `BiRefNet-lite`: **Mean IoU `0.9990`, BF1(2px) `0.9986`**, `MAE 0.0004–0.0014` (`7.6–8.9 s` warm, `13.4 s` cold incl. session load).
-  - `focalraw_v4` vs Python `BiRefNet-lite`: `IoU 0.9027–0.9955`, `BF1 0.6884–0.9889` (`2.2–2.5 s` warm, `3.0 s` cold).
+  - `birefnet_hq` vs Python `BiRefNet-lite`: **Mean IoU `0.9990`, BF1(2px) `0.9986`**, `MAE 0.0004–0.0014` (`11.95–14.96 s` warm; Bridge `EXEC_TIMEOUT=60s`).
+  - `focalraw_v4` vs Python `BiRefNet-lite`: `IoU 0.9027–0.9955`, `BF1 0.6884–0.9889` (`3.89–4.98 s` warm).
   - `fast_kmeans` vs Python `BiRefNet-lite`: `IoU 0.0982–0.9069`, `BF1 0.0049–0.5057` (`42–113 ms`).
 - **Added Bridge actions**: `cutout_models` (reports all 6 AI model flags), `select_class` (`SegFormer-B2` ADE20K classes: `sky`/`person`/`tree`/`building`/`road`/`grass`/`mountain`/`car`/`water`), `select_text` (`CLIPSeg` open-vocabulary English prompt with pure-Rust BPE tokenizer), `sam_click` (`MobileSAM` interactive click points with cached encoder embeddings), `inpaint_mask` (`LaMa` object removal), `export_style`, `import_style`, `batch_auto_edit`.
 - **Verified offline AI suite (Linux x86_64 CPU, `n=1` smoke test per scene)**:

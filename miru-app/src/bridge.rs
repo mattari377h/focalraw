@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 const MAX_BODY_BYTES: usize = 256 * 1024;
-const EXEC_TIMEOUT: Duration = Duration::from_secs(20);
+const EXEC_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct BridgeRequest {
     pub path: String,

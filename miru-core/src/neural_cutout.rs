@@ -110,10 +110,12 @@ impl SegClass {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CutoutMode {
-    /// Automatically picks BiRefNet HQ -> FocalRAW v4 -> Fast K-Means based on installed ONNX models.
+    /// Automatically picks BiRefNet HQ -> ISNet 1024 -> FocalRAW v4 -> Fast K-Means.
     Auto,
     /// BiRefNet-lite 1024x1024 (highest boundary quality on hair, feathers, fur, wires, lenses).
     BiRefNetHQ,
+    /// ISNet-general-use 1024x1024 directly (fast high-resolution fine-structure cutout; +0.077 BF1 vs v4 on DIS5K-TE1).
+    ISNetFast,
     /// FocalRAW v4 custom-trained spatial refiner (ISNet + MobileSAM + decoder_v4 + Guided Filter).
     FocalRawV4,
     /// Zero-model border-color K-Means (~50ms fallback for simple backgrounds).
@@ -121,9 +123,10 @@ pub enum CutoutMode {
 }
 
 impl CutoutMode {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Auto,
         Self::BiRefNetHQ,
+        Self::ISNetFast,
         Self::FocalRawV4,
         Self::FastKMeans,
     ];
@@ -132,6 +135,7 @@ impl CutoutMode {
         match self {
             Self::Auto => "auto",
             Self::BiRefNetHQ => "birefnet_hq",
+            Self::ISNetFast => "isnet_fast",
             Self::FocalRawV4 => "focalraw_v4",
             Self::FastKMeans => "fast_kmeans",
         }
@@ -141,6 +145,7 @@ impl CutoutMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(Self::Auto),
             "birefnet" | "birefnet_hq" | "hq" => Some(Self::BiRefNetHQ),
+            "isnet" | "isnet_fast" | "fast_hq" => Some(Self::ISNetFast),
             "focalraw" | "focalraw_v4" | "v4" => Some(Self::FocalRawV4),
             "fast" | "fast_kmeans" | "kmeans" => Some(Self::FastKMeans),
             _ => None,
@@ -151,10 +156,12 @@ impl CutoutMode {
         match (en, self) {
             (true, Self::Auto) => "Auto (Best Available)",
             (true, Self::BiRefNetHQ) => "HQ (BiRefNet-lite)",
+            (true, Self::ISNetFast) => "Fast HQ (ISNet 1024)",
             (true, Self::FocalRawV4) => "FocalRAW v4 (Refiner+GF)",
             (true, Self::FastKMeans) => "Fast (K-Means)",
             (false, Self::Auto) => "自動（最高品質優先）",
             (false, Self::BiRefNetHQ) => "高精細 (BiRefNet-lite)",
+            (false, Self::ISNetFast) => "高速高精細 (ISNet 1024)",
             (false, Self::FocalRawV4) => "FocalRAW v4 (補正+GF)",
             (false, Self::FastKMeans) => "高速 (K-Means)",
         }
@@ -1115,6 +1122,40 @@ pub fn run_clipseg_text(src: &RgbaImage, prompt: &str) -> Result<(GrayImage, f32
 
 /// Run subject cutout using the requested mode (auto-falling back safely to K-Means if models missing).
 /// Returns `(mask, effective_mode_api_str, elapsed_ms)`.
+fn run_isnet_1024(src: &RgbaImage, model_path: &Path) -> Result<GrayImage, String> {
+    let (ow, oh) = src.dimensions();
+    let is_inp = preprocess_nchw(src, 1024, IMAGENET_MEAN, [1.0, 1.0, 1.0]);
+    let is_tensor = Tensor::from_array(([1usize, 3, 1024, 1024], is_inp))
+        .map_err(|e| format!("isnet tensor: {e}"))?;
+    let is_1024: Vec<f32> = {
+        let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let sess = ensure_slot(&mut guard.isnet, model_path)?;
+        let outs = sess
+            .run(ort::inputs!["input_image" => is_tensor])
+            .map_err(|e| format!("isnet run: {e}"))?;
+        let (_, slice) = outs["output_image"]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("isnet extract: {e}"))?;
+        let mut mn = f32::MAX;
+        let mut mx = f32::MIN;
+        for &v in slice {
+            if v < mn {
+                mn = v;
+            }
+            if v > mx {
+                mx = v;
+            }
+        }
+        let span = (mx - mn).max(1e-6);
+        slice
+            .iter()
+            .map(|&v| ((v - mn) / span).clamp(0.0, 1.0))
+            .collect()
+    };
+    let full = resize_plane_bilinear(&is_1024, 1024, 1024, ow as usize, oh as usize);
+    Ok(plane_to_gray_u8(&full, ow, oh))
+}
+
 pub fn run_cutout(src: &RgbaImage, mode: CutoutMode) -> (GrayImage, &'static str, f32) {
     let t0 = Instant::now();
     let inv = discover_models();
@@ -1124,11 +1165,18 @@ pub fn run_cutout(src: &RgbaImage, mode: CutoutMode) -> (GrayImage, &'static str
             .as_deref()
             .ok_or_else(|| "birefnet_lite.onnx not found".to_string())
             .and_then(|p| run_birefnet(src, p).map(|m| (m, "birefnet_hq"))),
+        CutoutMode::ISNetFast => inv
+            .isnet
+            .as_deref()
+            .ok_or_else(|| "isnet-general-use.onnx not found".to_string())
+            .and_then(|p| run_isnet_1024(src, p).map(|m| (m, "isnet_fast"))),
         CutoutMode::FocalRawV4 => run_focalraw_v4(src, &inv).map(|m| (m, "focalraw_v4")),
         CutoutMode::FastKMeans => Ok((auto_cutout_subject(src), "fast_kmeans")),
         CutoutMode::Auto => {
             if let Some(p) = inv.birefnet.as_deref() {
                 run_birefnet(src, p).map(|m| (m, "birefnet_hq"))
+            } else if let Some(p) = inv.isnet.as_deref() {
+                run_isnet_1024(src, p).map(|m| (m, "isnet_fast"))
             } else if inv.has_focalraw_v4() {
                 run_focalraw_v4(src, &inv).map(|m| (m, "focalraw_v4"))
             } else {
