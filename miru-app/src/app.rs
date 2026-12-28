@@ -18,7 +18,7 @@ use miru_core::pipeline::{
 };
 use miru_core::presets::ColorPreset;
 use miru_core::raw::{decode_image_with_note, decode_thumbnail, is_supported_image};
-use miru_core::style_ai::{predict_user_style, profile_summary, record_user_style};
+use miru_core::style_ai::{predict_user_style_lang, profile_summary, record_user_style_lang};
 use miru_core::tools::{
     apply_brush_dab, apply_healing_brush, apply_mask_dab, apply_selection_action, crop_doc,
     delete_active_layer, duplicate_active_layer, flatten_doc, flip_doc, merge_down_active_layer,
@@ -296,7 +296,7 @@ impl MiruPhotoApp {
                     self.doc.base_size.0,
                     self.doc.base_size.1,
                     dt,
-                    self.raw_mode.label_ja()
+                    self.raw_mode.label(self.lang == Lang::En)
                 );
             }
             Err(e) => {
@@ -332,7 +332,11 @@ impl MiruPhotoApp {
         }
         self.active_preset = preset;
         self.doc.invalidate_composite();
-        self.status_msg = format!("プリセット適用: {}", preset.label_ja());
+        self.status_msg = format!(
+            "{}: {}",
+            self.lang.t("プリセット適用", "Preset"),
+            preset.label(self.lang == Lang::En)
+        );
     }
 
     fn ensure_canvas_texture(&mut self, ctx: &egui::Context) {
@@ -753,15 +757,21 @@ impl MiruPhotoApp {
             }
             "auto_edit" => {
                 if let Some(l) = self.doc.active_layer_ref() {
-                    let (adj, msg) = predict_user_style(&self.username, &l.preview_image);
+                    let (adj, msg) = predict_user_style_lang(
+                        &self.username,
+                        &l.preview_image,
+                        self.lang == Lang::En,
+                    );
                     self.doc.push_undo();
                     if let Some(l) = self.doc.active_layer_mut() {
                         l.adjustments = adj;
                         l.bump_dirty();
                     }
                     self.doc.invalidate_composite();
-                    self.status_msg = msg;
-                    (200, self.build_state_json())
+                    self.status_msg = msg.clone();
+                    let mut st = self.build_state_json();
+                    st["style_message"] = json!(msg);
+                    (200, st)
                 } else {
                     (400, json!({"ok": false, "error": "no active layer"}))
                 }
@@ -776,7 +786,13 @@ impl MiruPhotoApp {
                     if l.adjustments.is_noop() && !force {
                         (400, json!({"ok": false, "error": "adjustment is noop"}))
                     } else {
-                        match record_user_style(&self.username, &l.preview_image, &l.adjustments) {
+                        match record_user_style_lang(
+                            &self.username,
+                            &l.preview_image,
+                            self.last_preview_rgba.as_ref(),
+                            &l.adjustments,
+                            self.lang == Lang::En,
+                        ) {
                             Ok((total, feat_n, msg)) => {
                                 self.status_msg = msg.clone();
                                 (
@@ -1148,9 +1164,15 @@ impl MiruPhotoApp {
                             if l.adjustments.is_noop() {
                                 None
                             } else {
-                                record_user_style(&self.username, &l.preview_image, &l.adjustments)
-                                    .ok()
-                                    .map(|(t, f, _)| json!({"total": t, "features": f}))
+                                record_user_style_lang(
+                                    &self.username,
+                                    &l.preview_image,
+                                    self.last_preview_rgba.as_ref(),
+                                    &l.adjustments,
+                                    self.lang == Lang::En,
+                                )
+                                .ok()
+                                .map(|(t, f, _)| json!({"total": t, "features": f}))
                             }
                         });
                         (
@@ -1279,9 +1301,15 @@ impl MiruPhotoApp {
                             .active_layer_ref()
                             .filter(|l| !l.adjustments.is_noop())
                             .and_then(|l| {
-                                record_user_style(&self.username, &l.preview_image, &l.adjustments)
-                                    .ok()
-                                    .map(|(_, _, m)| format!(" / {m}"))
+                                record_user_style_lang(
+                                    &self.username,
+                                    &l.preview_image,
+                                    self.last_preview_rgba.as_ref(),
+                                    &l.adjustments,
+                                    self.lang == Lang::En,
+                                )
+                                .ok()
+                                .map(|(_, _, m)| format!(" / {m}"))
                             })
                             .unwrap_or_default();
                         self.status_msg = format!(
@@ -1399,10 +1427,12 @@ impl eframe::App for MiruPhotoApp {
                                         .active_layer_ref()
                                         .filter(|l| !l.adjustments.is_noop())
                                         .and_then(|l| {
-                                            record_user_style(
+                                            record_user_style_lang(
                                                 &self.username,
                                                 &l.preview_image,
+                                                self.last_preview_rgba.as_ref(),
                                                 &l.adjustments,
+                                                self.lang == Lang::En,
                                             )
                                             .ok()
                                             .map(|(_, _, m)| format!(" / {m}"))
@@ -1494,20 +1524,21 @@ impl eframe::App for MiruPhotoApp {
                             );
                         }
                     }
-                    let clip_btn =
-                        egui::Button::new(RichText::new("白黒警告").color(if self.show_clipping {
-                            BG_BASE
-                        } else {
-                            TEXT
-                        }))
-                        .fill(if self.show_clipping {
-                            ACCENT
-                        } else {
-                            BG_WIDGET
-                        });
+                    let clip_btn = egui::Button::new(
+                        RichText::new(self.lang.t("白黒警告", "Clip"))
+                            .color(if self.show_clipping { BG_BASE } else { TEXT }),
+                    )
+                    .fill(if self.show_clipping {
+                        ACCENT
+                    } else {
+                        BG_WIDGET
+                    });
                     if ui
                         .add(clip_btn)
-                        .on_hover_text("白飛び(赤)/黒潰れ(青)を警告表示 [J]")
+                        .on_hover_text(self.lang.t(
+                            "白飛び(赤)/黒潰れ(青)を警告表示 [J]",
+                            "Highlight (red) / Shadow (blue) clipping zebra [J]",
+                        ))
                         .clicked()
                     {
                         self.show_clipping = !self.show_clipping;
@@ -1577,8 +1608,11 @@ impl eframe::App for MiruPhotoApp {
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.only_favorites, "お気に入りのみ");
-                        if ui.button("クリア").clicked() {
+                        ui.checkbox(
+                            &mut self.only_favorites,
+                            self.lang.t("お気に入りのみ", "Favorites"),
+                        );
+                        if ui.button(self.lang.t("クリア", "Clear")).clicked() {
                             self.items.clear();
                         }
                     });
@@ -1717,7 +1751,11 @@ impl eframe::App for MiruPhotoApp {
 
 impl MiruPhotoApp {
     fn ui_layers_section(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("レイヤー").strong().color(TEXT));
+        ui.label(
+            RichText::new(self.lang.t("レイヤー", "Layers"))
+                .strong()
+                .color(TEXT),
+        );
         egui::Frame::NONE
             .fill(Color32::from_rgb(0x11, 0x13, 0x17))
             .stroke(Stroke::new(1.0_f32, BORDER))
@@ -1755,17 +1793,23 @@ impl MiruPhotoApp {
             });
 
         ui.horizontal_wrapped(|ui| {
-            if ui.small_button("+ 追加").clicked() && !self.doc.layers.is_empty() {
+            if ui.small_button(self.lang.t("+ 追加", "+ Add")).clicked()
+                && !self.doc.layers.is_empty()
+            {
                 self.doc.push_undo();
                 let (w, h) = self.doc.base_size;
                 let n = self.doc.layers.len() + 1;
-                self.doc
-                    .layers
-                    .insert(0, Layer::new(format!("レイヤー {n}"), RgbaImage::new(w, h)));
+                self.doc.layers.insert(
+                    0,
+                    Layer::new(
+                        format!("{} {n}", self.lang.t("レイヤー", "Layer")),
+                        RgbaImage::new(w, h),
+                    ),
+                );
                 self.doc.active_layer = 0;
                 self.doc.invalidate_composite();
             }
-            if ui.small_button("- 削除").clicked() {
+            if ui.small_button(self.lang.t("- 削除", "- Del")).clicked() {
                 delete_active_layer(&mut self.doc);
             }
             if ui.small_button("↑").clicked() {
@@ -1774,13 +1818,13 @@ impl MiruPhotoApp {
             if ui.small_button("↓").clicked() {
                 move_active_layer_down(&mut self.doc);
             }
-            if ui.small_button("複製").clicked() {
+            if ui.small_button(self.lang.t("複製", "Dup")).clicked() {
                 duplicate_active_layer(&mut self.doc);
             }
-            if ui.small_button("下統合").clicked() {
+            if ui.small_button(self.lang.t("下統合", "Merge")).clicked() {
                 merge_down_active_layer(&mut self.doc);
             }
-            if ui.small_button("全統合").clicked() {
+            if ui.small_button(self.lang.t("全統合", "Flatten")).clicked() {
                 flatten_doc(&mut self.doc);
             }
         });
@@ -1789,7 +1833,7 @@ impl MiruPhotoApp {
         if let Some(l) = self.doc.active_layer_mut() {
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("blend_mode_cb")
-                    .selected_text(l.blend_mode.label_ja())
+                    .selected_text(l.blend_mode.label(self.lang == Lang::En))
                     .width(105.0)
                     .show_ui(ui, |ui| {
                         for m in BlendMode::ALL {
@@ -1817,14 +1861,20 @@ impl MiruPhotoApp {
             self.mark_active_dirty();
         }
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.display_mask, "マスク表示");
-            if ui.small_button("マスク白").clicked() {
+            ui.checkbox(
+                &mut self.display_mask,
+                self.lang.t("マスク表示", "Show Mask"),
+            );
+            if ui.small_button(self.lang.t("マスク白", "Mask W")).clicked() {
                 self.active_tool = ActiveTool::MaskPaintWhite;
             }
-            if ui.small_button("マスク黒").clicked() {
+            if ui.small_button(self.lang.t("マスク黒", "Mask B")).clicked() {
                 self.active_tool = ActiveTool::MaskPaintBlack;
             }
-            if ui.small_button("マスク解除").clicked() {
+            if ui
+                .small_button(self.lang.t("マスク解除", "Clear Mask"))
+                .clicked()
+            {
                 if let Some(l) = self.doc.active_layer_mut() {
                     l.set_mask(None);
                 }
@@ -2171,7 +2221,11 @@ impl MiruPhotoApp {
                 .clicked()
             {
                 if let Some(l) = self.doc.active_layer_ref() {
-                    let (pred, msg) = predict_user_style(&self.username, &l.preview_image);
+                    let (pred, msg) = predict_user_style_lang(
+                        &self.username,
+                        &l.preview_image,
+                        self.lang == Lang::En,
+                    );
                     self.doc.push_undo();
                     if let Some(l) = self.doc.active_layer_mut() {
                         l.adjustments = pred;
@@ -2195,7 +2249,13 @@ impl MiruPhotoApp {
                             )
                             .into();
                     } else {
-                        match record_user_style(&self.username, &l.preview_image, &l.adjustments) {
+                        match record_user_style_lang(
+                            &self.username,
+                            &l.preview_image,
+                            self.last_preview_rgba.as_ref(),
+                            &l.adjustments,
+                            self.lang == Lang::En,
+                        ) {
                             Ok((_, _, msg)) => self.status_msg = msg,
                             Err(e) => {
                                 self.status_msg = format!(
@@ -2210,15 +2270,21 @@ impl MiruPhotoApp {
         });
         let (st_total, st_feat, st_mode) = profile_summary(&self.username);
         let st_label = match (self.lang, st_mode) {
+            (Lang::En, "tone_ft_v3") => {
+                format!("Style data: {st_total} (Scene+Tone FT: {st_feat} pairs)")
+            }
             (Lang::En, "ridge_ft") => {
-                format!("Style data: {st_total} (FT active: {st_feat} feature pairs)")
+                format!("Style data: {st_total} (FT v2 active: {st_feat} pairs)")
             }
             (Lang::En, "mean") => {
-                format!("Style data: {st_total} (mean mode: {st_feat}/5 feature pairs)")
+                format!("Style data: {st_total} (mean mode: {st_feat}/5 pairs)")
             }
             (Lang::En, _) => "Style data: 0 (fallback: auto-levels)".into(),
+            (Lang::Ja, "tone_ft_v3") => {
+                format!("学習データ: {st_total}件（系統+明度分布FT有効: {st_feat}件）")
+            }
             (Lang::Ja, "ridge_ft") => {
-                format!("学習データ: {st_total}件（FT有効: 特徴ペア {st_feat}件）")
+                format!("学習データ: {st_total}件（FT v2有効: 特徴ペア {st_feat}件）")
             }
             (Lang::Ja, "mean") => {
                 format!("学習データ: {st_total}件（平均モード / 特徴ペア {st_feat}/5）")
@@ -2228,11 +2294,13 @@ impl MiruPhotoApp {
         ui.label(RichText::new(st_label).size(11.0).color(TEXT_MUTED));
         ui.horizontal(|ui| {
             let wb_on = self.active_tool == ActiveTool::Dropper;
-            let wb_btn = egui::Button::new(RichText::new("WBスポイト").color(if wb_on {
-                BG_BASE
-            } else {
-                TEXT
-            }))
+            let wb_btn = egui::Button::new(
+                RichText::new(self.lang.t("WBスポイト", "WB Picker")).color(if wb_on {
+                    BG_BASE
+                } else {
+                    TEXT
+                }),
+            )
             .fill(if wb_on { ACCENT } else { BG_WIDGET });
             if ui.add(wb_btn).clicked() {
                 self.active_tool = if wb_on {
@@ -2241,9 +2309,14 @@ impl MiruPhotoApp {
                     ActiveTool::Dropper
                 };
                 self.status_msg = if self.active_tool == ActiveTool::Dropper {
-                    "WBスポイト: 画像内の白〜グレーをクリック".into()
+                    self.lang
+                        .t(
+                            "WBスポイト: 画像内の白〜グレーをクリック",
+                            "WB Picker: click a white/gray reference area",
+                        )
+                        .into()
                 } else {
-                    "WBスポイト終了".into()
+                    self.lang.t("WBスポイト終了", "WB Picker closed").into()
                 };
             }
             if ui.button(self.lang.t("自動WB", "Auto WB")).clicked() {
@@ -2262,7 +2335,7 @@ impl MiruPhotoApp {
             ui.label(self.lang.t("RAW表示:", "RAW Mode:"));
             let mut changed_raw = false;
             egui::ComboBox::from_id_salt("raw_mode_cb")
-                .selected_text(self.raw_mode.label_ja())
+                .selected_text(self.raw_mode.label(self.lang == Lang::En))
                 .show_ui(ui, |ui| {
                     for rm in RawMode::ALL {
                         if ui
