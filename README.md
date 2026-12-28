@@ -1,14 +1,14 @@
-# Miru Photo Editor (Rust / `miru-photo-rs`)
+# FocalRAW (formerly `miru-photo-rs`)
 
-Fast, local-first, **AI-native** desktop photo editor written in pure Rust (`eframe`/`egui` + `rayon` + `image` + `rawler` + `ab_glyph`).
+Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust (`eframe`/`egui` + `rayon` + `image` + `rawler` + `ab_glyph`).
 
-- Single **~20 MB native binary** (zero Python / Conda runtime needed)
+- Single **~27 MB native binary** (zero Python / Conda runtime needed)
 - **Flat matte dark UI** (`#15171b` / `#1a1d22` / `#232730` / `#e8b84a` amber accent)
 - **Fused parallel pixel pipeline** with resolution-scaled blur/sharpness for preview == full-res export parity
 - **AI-Native Loopback Bridge** (`127.0.0.1` + `0600` bearer token) so humans and AI agents edit the exact same live canvas
 - **Bilingual UI (`JA / EN`)**: Instant top-bar language toggle, `--lang ja|en` CLI flag, persistent preference, and `set_lang` bridge action for Japanese & English users
 
-![Miru Photo Editor v1.0.0 Split-Wipe Before/After on 90.5MP CC0 Mt. Fuji](docs/hero_split_fuji.png)
+![FocalRAW Split-Wipe Before/After on 90.5MP CC0 Mt. Fuji](docs/hero_split_fuji.png)
 
 ## Features
 - **Adjustments (12 sliders + direct numeric input + double-click reset)**: Exposure (EV), Brightness, Contrast, Saturation, Shadows, Highlights, Temperature (K), Tint, Sharpness, Blur, Vignette, Grayscale
@@ -31,7 +31,7 @@ Fast, local-first, **AI-native** desktop photo editor written in pure Rust (`efr
 - **Roadmap (`Part 4–5`)**: Optional neural subject cutout & object-removal fine-tuning integration (`FocalRAW`).
 
 ## Measured Performance (Linux x86_64, 16-core CPU, X11/OpenGL `glow`, Release)
-| Workload | Legacy Python (`1400px`) | `miru-photo-rs` (`1400px`) | Notes |
+| Workload | Legacy Python (`1400px`) | `FocalRAW` (`1400px`) | Notes |
 | --- | ---: | ---: | --- |
 | `Eibsee_Alps_CC0.jpg` (`4608×3456`) Decode | `181.2 ms` | **`108.6 ms`** | `1.7×` faster |
 | `Eibsee_Alps_CC0.jpg` Full FX (`1400×1050`) | `411.7 ms` | **`27.7 ms`** | **`14.9×` faster** |
@@ -67,7 +67,7 @@ Binds strictly to `127.0.0.1` (random ephemeral port) and writes a `0600` bearer
 
 ## Known Limitations
 - **RAW proprietary compression**: `rawler 0.8.0` supports 738+ cameras including Canon `.CR3`, Nikon Z6/Z7/Z8/Z9, Sony α7 IV/R V, Fujifilm X-T3–T5/X100VI compressed `.RAF`, OM-1, and Panasonic S5/GH6. Proprietary compressed variants not yet decoded (e.g. Nikon Z 8 `HE`/`HE*` 8-bit) automatically fall back to the full-resolution embedded camera JPEG (`8256×5504`) with an explicit status-bar notice.
-- **LGPL-2.1 notice**: `miru-photo-rs` source is MIT; the `rawler` dependency is licensed under LGPL-2.1.
+- **LGPL-2.1 notice**: `FocalRAW` source is MIT; the `rawler` dependency is licensed under LGPL-2.1.
 - **Auto subject cutout**: Fast offline K-Means border-color matting (`~50 ms`) excels on clean/product backgrounds; complex crowd/foliage scenes have softer edges than neural models (`rembg`).
 - **High-frequency `1:1` sharpening**: Preview uses a `1400 px` working buffer (`MAE 1.06–1.60` on dense pine needles vs full-res export).
 - **Display server**: Tested on Linux X11 + OpenGL (`glow`).

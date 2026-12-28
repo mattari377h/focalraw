@@ -16,15 +16,15 @@ fn main() -> eframe::Result<()> {
         match args[i].as_str() {
             "-h" | "--help" => {
                 println!(
-                    "Miru Photo Editor v{}\n\n\
-                     USAGE:\n  miru-photo-rs [OPTIONS] [FILES_OR_DIRS...]\n\n\
+                    "FocalRAW v{}\n\n\
+                     USAGE:\n  focalraw [OPTIONS] [FILES_OR_DIRS...]\n\n\
                      OPTIONS:\n  --user <NAME>     Set active profile name (default: default)\n  --lang <ja|en>    Set UI language override (default: saved pref / ja)\n  -V, --version     Print version information\n  -h, --help        Print help information",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
             }
             "-V" | "--version" => {
-                println!("miru-photo-rs {}", env!("CARGO_PKG_VERSION"));
+                println!("focalraw {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             "--user" if i + 1 < args.len() => {
@@ -45,7 +45,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!(
-                "Miru Photo Editor v{} - {username}",
+                "FocalRAW v{} - {username}",
                 env!("CARGO_PKG_VERSION")
             ))
             .with_inner_size([1440.0, 920.0])
@@ -55,7 +55,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Miru Photo Editor",
+        "FocalRAW",
         options,
         Box::new(move |cc| {
             Ok(Box::new(MiruPhotoApp::new(

@@ -7,7 +7,7 @@ use miru_core::pipeline::Histogram;
 use std::fs;
 use std::sync::Arc;
 
-// Flat matte dark palette matching Miru Photo Editor philosophy
+// Flat matte dark palette for FocalRAW
 pub const BG_BASE: Color32 = Color32::from_rgb(0x15, 0x17, 0x1b);
 pub const BG_PANEL: Color32 = Color32::from_rgb(0x1a, 0x1d, 0x22);
 pub const BG_WIDGET: Color32 = Color32::from_rgb(0x23, 0x27, 0x30);

@@ -207,7 +207,7 @@ impl MiruPhotoApp {
             brush_size: 22.0,
             brush_color: [232, 184, 74, 255],
             select_action: "mask",
-            text_input: "Miru Photo".into(),
+            text_input: "FocalRAW".into(),
             text_size: 96.0,
             resize_w: 1920,
             resize_h: 1280,
@@ -1350,7 +1350,7 @@ impl eframe::App for MiruPhotoApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("MIRU PHOTO").strong().color(ACCENT));
+                    ui.label(RichText::new("FOCALRAW").strong().color(ACCENT));
                     ui.separator();
                     if ui
                         .button(self.lang.t("フォルダを開く", "Open Folder"))
