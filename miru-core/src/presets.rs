@@ -32,6 +32,20 @@ impl ColorPreset {
     }
 
     pub fn label_ja(self) -> &'static str {
+        self.label(false)
+    }
+
+    pub fn label(self, en: bool) -> &'static str {
+        if en {
+            return match self {
+                Self::Original => "None",
+                Self::CinemaWarm => "Cinema Warm",
+                Self::CoolSky => "Cool Sky",
+                Self::MonoContrast => "Mono High Contrast",
+                Self::FilmFade => "Film Fade",
+                Self::PortraitSoft => "Soft Portrait",
+            };
+        }
         match self {
             Self::Original => "なし",
             Self::CinemaWarm => "シネマ暖色",

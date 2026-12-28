@@ -1,5 +1,6 @@
 mod app;
 mod bridge;
+mod i18n;
 mod widgets;
 
 use app::MiruPhotoApp;
@@ -7,6 +8,7 @@ use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
     let mut username = "default".to_string();
+    let mut lang_override: Option<String> = None;
     let mut startup_paths: Vec<PathBuf> = Vec::new();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -16,7 +18,7 @@ fn main() -> eframe::Result<()> {
                 println!(
                     "Miru Photo Editor v{}\n\n\
                      USAGE:\n  miru-photo-rs [OPTIONS] [FILES_OR_DIRS...]\n\n\
-                     OPTIONS:\n  --user <NAME>   Set active profile name (default: default)\n  -V, --version   Print version information\n  -h, --help      Print help information",
+                     OPTIONS:\n  --user <NAME>     Set active profile name (default: default)\n  --lang <ja|en>    Set UI language override (default: saved pref / ja)\n  -V, --version     Print version information\n  -h, --help        Print help information",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -27,6 +29,10 @@ fn main() -> eframe::Result<()> {
             }
             "--user" if i + 1 < args.len() => {
                 username = args[i + 1].clone();
+                i += 2;
+            }
+            "--lang" if i + 1 < args.len() => {
+                lang_override = Some(args[i + 1].clone());
                 i += 2;
             }
             other => {
@@ -51,6 +57,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Miru Photo Editor",
         options,
-        Box::new(move |cc| Ok(Box::new(MiruPhotoApp::new(cc, username, startup_paths)))),
+        Box::new(move |cc| {
+            Ok(Box::new(MiruPhotoApp::new(
+                cc,
+                username,
+                startup_paths,
+                lang_override,
+            )))
+        }),
     )
 }

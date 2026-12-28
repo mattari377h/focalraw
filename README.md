@@ -6,6 +6,7 @@ Fast, local-first, **AI-native** desktop photo editor written in pure Rust (`efr
 - **Flat matte dark UI** (`#15171b` / `#1a1d22` / `#232730` / `#e8b84a` amber accent)
 - **Fused parallel pixel pipeline** with resolution-scaled blur/sharpness for preview == full-res export parity
 - **AI-Native Loopback Bridge** (`127.0.0.1` + `0600` bearer token) so humans and AI agents edit the exact same live canvas
+- **Bilingual UI (`JA / EN`)**: Instant top-bar language toggle, `--lang ja|en` CLI flag, persistent preference, and `set_lang` bridge action for Japanese & English users
 
 ![Miru Photo Editor v1.0.0 Split-Wipe Before/After on 90.5MP CC0 Mt. Fuji](docs/hero_split_fuji.png)
 
@@ -20,11 +21,14 @@ Fast, local-first, **AI-native** desktop photo editor written in pure Rust (`efr
 - **RAW & Export**: Pure-Rust **`rawler 0.8.0`** (**738 cameras**, **29+ extensions**: `.CR3`, `.NEF`, `.ARW`, `.RAF`, `.ORF`, `.RW2`, `.PEF`, `.DNG`, `.SRW`, `.3FR`, `.IIQ`, etc.) with PPG Bayer & X-Trans demosaic, Fuji SuperCCD rotation, Bradford D65 color matrices, `catch_unwind` crash resilience, and highest-res embedded-JPEG fallback (incl. `.CR3` ISOBMFF & `.RAF`). JPEG quality slider (`60..=100`, default `95`), PNG/TIFF/WebP support, drag-and-drop open, persistent prefs (`~/.image_editor_data/miru_rs_prefs.json`, `0600`).
 
 ## Personal Edit Style (`style_ai.rs`)
-- **Implemented in `v1.2.0` (`auto_edit`)**: Reads `~/.image_editor_data/user_profiles/<user>.json` (or `default.json`) `edit_history`, averages 6 editable parameters (`brightness`, `contrast`, `saturation`, `shadows`, `highlights`, `temperature`) as a starting point, and falls back to `compute_auto_levels` when no history exists.
-- **In Development / Roadmap (`Part 4–5`)**:
-  - Automatic edit-history recording (saving before-image features + final editable slider values on export / `"Learn This Edit"` with `0600` permissions)
-  - Image-conditioned per-user fine-tuning (pure-Rust Ridge regression over luminance/color features outputting **editable sliders**, never a black-box LUT)
-  - Optional neural subject cutout & object-removal fine-tuning integration (`FocalRAW`)
+- **Automatic Learning & Image-Conditioned FT (`style_ai.rs` v2)**:
+  - **Auto-record on Export / `"この編集を学習"` / `learn_style` bridge action**: Saves a deterministic 24-dim luminance/color feature vector (16-bin histogram, mean/std luminance, mean RGB, saturation, dark/bright ratios) paired with 8 **editable** slider values (`exposure`, `brightness`, `contrast`, `saturation`, `shadows`, `highlights`, `temperature`, `tint`) atomically into `~/.image_editor_data/user_profiles/<user>.json` (`0700` dir / `0600` file, username sanitized against path traversal, capped at 200 entries).
+  - **3-tier prediction (`auto_edit`)**:
+    1. **`>= 5` feature pairs**: Pure-Rust closed-form **Ridge regression** (`< 1 ms`, zero external ML runtime) predicting **editable sliders** (never a black-box LUT).
+    2. **`1–4` legacy/partial entries**: Simple history mean (backward compatible with legacy JSON profiles).
+    3. **`0` entries**: `compute_auto_levels` fallback.
+  - **Bridge actions added**: `learn_style`, `style_status` (plus `style_learned` metadata on `export`).
+- **Roadmap (`Part 4–5`)**: Optional neural subject cutout & object-removal fine-tuning integration (`FocalRAW`).
 
 ## Measured Performance (Linux x86_64, 16-core CPU, X11/OpenGL `glow`, Release)
 | Workload | Legacy Python (`1400px`) | `miru-photo-rs` (`1400px`) | Notes |
@@ -59,7 +63,7 @@ cargo build --release
 ## AI-Native Control Bridge (`bridge.rs`)
 Binds strictly to `127.0.0.1` (random ephemeral port) and writes a `0600` bearer token file to `~/.image_editor_data/agent_bridge.json` (automatically removed on clean exit). Supports constant-time auth, 256 KB body cap, and strict action allowlist:
 
-`state`, `open`, `set_adjustments`, `preset`, `reset`, `auto_levels`, `auto_edit`, `wb`, `set_raw_mode`, `auto_cutout`, `crop`, `rotate`, `flip`, `resize`, `add_text`, `layer_*`, `undo`, `redo`, `compare`, `clipping`, `split`, `tab`, `zoom`, `screenshot`, `export`, `quit`.
+`state`, `open`, `set_adjustments`, `preset`, `reset`, `auto_levels`, `auto_edit`, `learn_style`, `style_status`, `set_lang`, `wb`, `set_raw_mode`, `auto_cutout`, `crop`, `rotate`, `flip`, `resize`, `add_text`, `layer_*`, `undo`, `redo`, `compare`, `clipping`, `split`, `tab`, `zoom`, `screenshot`, `export`, `quit`.
 
 ## Known Limitations
 - **RAW proprietary compression**: `rawler 0.8.0` supports 738+ cameras including Canon `.CR3`, Nikon Z6/Z7/Z8/Z9, Sony α7 IV/R V, Fujifilm X-T3–T5/X100VI compressed `.RAF`, OM-1, and Panasonic S5/GH6. Proprietary compressed variants not yet decoded (e.g. Nikon Z 8 `HE`/`HE*` 8-bit) automatically fall back to the full-resolution embedded camera JPEG (`8256×5504`) with an explicit status-bar notice.

@@ -22,6 +22,20 @@ impl BlendMode {
     ];
 
     pub fn label_ja(self) -> &'static str {
+        self.label(false)
+    }
+
+    pub fn label(self, en: bool) -> &'static str {
+        if en {
+            return match self {
+                BlendMode::Normal => "Normal",
+                BlendMode::Multiply => "Multiply",
+                BlendMode::Screen => "Screen",
+                BlendMode::Overlay => "Overlay",
+                BlendMode::Darken => "Darken",
+                BlendMode::Lighten => "Lighten",
+            };
+        }
         match self {
             BlendMode::Normal => "通常",
             BlendMode::Multiply => "乗算",
@@ -70,6 +84,17 @@ impl RawMode {
     pub const ALL: [RawMode; 3] = [Self::CameraSrgb, Self::RawSrgb, Self::Flat];
 
     pub fn label_ja(self) -> &'static str {
+        self.label(false)
+    }
+
+    pub fn label(self, en: bool) -> &'static str {
+        if en {
+            return match self {
+                Self::CameraSrgb => "Camera sRGB (rec.)",
+                Self::RawSrgb => "RAW Linear sRGB",
+                Self::Flat => "Flat (headroom)",
+            };
+        }
         match self {
             Self::CameraSrgb => "カメラ準拠 sRGB（推奨）",
             Self::RawSrgb => "RAW現像 sRGB（線形寄り）",
