@@ -1,8 +1,9 @@
 # FocalRAW (formerly `miru-photo-rs`)
 
-Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust (`eframe`/`egui` + `rayon` + `image` + `rawler` + `ab_glyph`).
+Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust (`eframe`/`egui` + `rayon` + `image` + `rawler` + `ab_glyph` + `ort`).
 
-- Single **~55 MB native binary** with statically linked ONNX Runtime (`ort 2.0.0-rc.15`, telemetry disabled, zero Python / Conda runtime needed)
+- Single native binary (**~55 MB Linux / ~42 MB Windows x86_64**, statically linked ONNX Runtime, telemetry disabled, zero Python / Conda runtime needed)
+- **Cross-platform (Linux & Windows 11 tested)**: Automatic `HOME`/`USERPROFILE` handling, Linux Noto CJK & Windows Yu Gothic/Meiryo fonts, GitHub Actions CI matrix builds (`ubuntu-latest` & `windows-latest`)
 - **Flat matte dark UI** (`#15171b` / `#1a1d22` / `#232730` / `#e8b84a` amber accent)
 - **Fused parallel pixel pipeline** with resolution-scaled blur/sharpness for preview == full-res export parity
 - **AI-Native Loopback Bridge** (`127.0.0.1` + `0600` bearer token) so humans and AI agents edit the exact same live canvas
@@ -32,7 +33,15 @@ Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust
   - `birefnet_hq` vs Python `BiRefNet-lite`: **Mean IoU `0.9990`, BF1(2px) `0.9986`**, `MAE 0.0004–0.0014` (`7.6–8.9 s` warm, `13.4 s` cold incl. session load).
   - `focalraw_v4` vs Python `BiRefNet-lite`: `IoU 0.9027–0.9955`, `BF1 0.6884–0.9889` (`2.2–2.5 s` warm, `3.0 s` cold).
   - `fast_kmeans` vs Python `BiRefNet-lite`: `IoU 0.0982–0.9069`, `BF1 0.0049–0.5057` (`42–113 ms`).
-- **Added Bridge read action**: `cutout_models` (reports installed model flags without modifying state).
+- **Added Bridge actions**: `cutout_models` (reports all 6 AI model flags), `select_class` (`SegFormer-B2` ADE20K classes: `sky`/`person`/`tree`/`building`/`road`/`grass`/`mountain`/`car`/`water`), `select_text` (`CLIPSeg` open-vocabulary English prompt with pure-Rust BPE tokenizer), `sam_click` (`MobileSAM` interactive click points with cached encoder embeddings), `inpaint_mask` (`LaMa` object removal), `export_style`, `import_style`, `batch_auto_edit`.
+- **Verified offline AI suite (Linux x86_64 CPU, `n=1` smoke test per scene)**:
+  - `SegFormer-B2`: `sky` (`64.3%`, `1.18 s` cold), `grass` (`40.6%`, `785 ms`).
+  - `CLIPSeg`: `"bird"` (`18.9%`, `1.28 s`).
+  - `MobileSAM`: click 1 (`IoU=0.939`, `1.09 s` cold), click 2 cached (`42.4 ms`, `25.8×` faster).
+  - `LaMa`: `15.9 s` cold, unmasked corner `MAE=0.000` (bit-exact seam preservation).
+  - `Style I/O`: export/import `5` entries round-trip verified; `Batch Auto-Edit`: `5` images exported with `0` errors.
+  - `fast_guided_filter`: automatically downsamples images exceeding `2400×1600` (~3.8 MP) to bound peak RAM on 90 MP photos.
+- **Verified Windows 11 Build (`desktop1`, Build `26300`)**: `focalraw.exe` (`42 MB`) launched cleanly with native Japanese UI (`Yu Gothic`), `9.6 ms` render, loopback Bridge verified, `fast_kmeans` cutout `40.0 ms` (models absent fallback).
 
 ## Personal Edit Style (`style_ai.rs` v3)
 - **Scene-aware learning & tone curve FT (`style_ai.rs` v3)**:
@@ -77,14 +86,14 @@ cargo build --release
 ## AI-Native Control Bridge (`bridge.rs`)
 Binds strictly to `127.0.0.1` (random ephemeral port) and writes a `0600` bearer token file to `~/.image_editor_data/agent_bridge.json` (automatically removed on clean exit). Supports constant-time auth, 256 KB body cap, and strict action allowlist:
 
-`state`, `open`, `set_adjustments`, `preset`, `reset`, `auto_levels`, `auto_edit`, `learn_style`, `style_status`, `set_lang`, `wb`, `set_raw_mode`, `auto_cutout`, `cutout_models`, `crop`, `rotate`, `flip`, `resize`, `add_text`, `layer_*`, `undo`, `redo`, `compare`, `clipping`, `split`, `tab`, `zoom`, `screenshot`, `export`, `quit`.
+`state`, `open`, `set_adjustments`, `preset`, `reset`, `auto_levels`, `auto_edit`, `learn_style`, `style_status`, `export_style`, `import_style`, `batch_auto_edit`, `set_lang`, `wb`, `set_raw_mode`, `auto_cutout`, `cutout_models`, `select_class`, `select_text`, `sam_click`, `inpaint_mask`, `crop`, `rotate`, `flip`, `resize`, `add_text`, `layer_*`, `undo`, `redo`, `compare`, `clipping`, `split`, `tab`, `zoom`, `screenshot`, `export`, `quit`.
 
 ## Known Limitations
 - **RAW proprietary compression**: `rawler 0.8.0` supports 738+ cameras including Canon `.CR3`, Nikon Z6/Z7/Z8/Z9, Sony α7 IV/R V, Fujifilm X-T3–T5/X100VI compressed `.RAF`, OM-1, and Panasonic S5/GH6. Proprietary compressed variants not yet decoded (e.g. Nikon Z 8 `HE`/`HE*` 8-bit) automatically fall back to the full-resolution embedded camera JPEG (`8256×5504`) with an explicit status-bar notice.
 - **LGPL-2.1 notice**: `FocalRAW` source is MIT; the `rawler` dependency is licensed under LGPL-2.1.
 - **Auto subject cutout**: Requires optional ONNX model files (`birefnet_lite.onnx`, or `isnet-general-use.onnx` + `mobile_sam_encoder.onnx` + `focalraw_decoder_v4.onnx`) placed in `$FOCALRAW_MODELS_DIR`, `<exe_dir>/models/`, or `~/.image_editor_data/models/`. Without models, `auto_cutout` falls back to fast K-Means border-color matting (`~42–113 ms`), which excels on clean/product backgrounds but has softer edges on complex scenes. Native-resolution `fast_guided_filter` in `focalraw_v4` can use substantial RAM on very large (e.g. 90 MP) images.
 - **High-frequency `1:1` sharpening**: Preview uses a `1400 px` working buffer (`MAE 1.06–1.60` on dense pine needles vs full-res export).
-- **Display server**: Tested on Linux X11 + OpenGL (`glow`).
+- **Display server / OS**: Tested on Linux X11 + OpenGL (`glow`) and Windows 11 (Build `26300`, OpenGL `glow`).
 
 ## License
 [MIT](LICENSE)

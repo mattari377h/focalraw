@@ -10,6 +10,103 @@ use std::time::Instant;
 
 const IMAGENET_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const IMAGENET_STD: [f32; 3] = [0.229, 0.224, 0.225];
+const CLIP_MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
+const CLIP_STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
+const GF_MAX_PIXELS: usize = 2400 * 1600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegClass {
+    Sky,
+    Person,
+    Tree,
+    Building,
+    Road,
+    Grass,
+    Mountain,
+    Car,
+    Water,
+}
+
+impl SegClass {
+    pub const ALL: [Self; 9] = [
+        Self::Sky,
+        Self::Person,
+        Self::Tree,
+        Self::Building,
+        Self::Road,
+        Self::Grass,
+        Self::Mountain,
+        Self::Car,
+        Self::Water,
+    ];
+
+    /// ADE20K class IDs (verified against `segformer_config.json`).
+    pub fn ade_id(self) -> usize {
+        match self {
+            Self::Sky => 2,
+            Self::Person => 12,
+            Self::Tree => 4,
+            Self::Building => 1,
+            Self::Road => 6,
+            Self::Grass => 9,
+            Self::Mountain => 16,
+            Self::Car => 20,
+            Self::Water => 21,
+        }
+    }
+
+    pub fn api_str(self) -> &'static str {
+        match self {
+            Self::Sky => "sky",
+            Self::Person => "person",
+            Self::Tree => "tree",
+            Self::Building => "building",
+            Self::Road => "road",
+            Self::Grass => "grass",
+            Self::Mountain => "mountain",
+            Self::Car => "car",
+            Self::Water => "water",
+        }
+    }
+
+    pub fn from_api_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "sky" => Some(Self::Sky),
+            "person" | "people" => Some(Self::Person),
+            "tree" | "trees" | "foliage" => Some(Self::Tree),
+            "building" | "buildings" => Some(Self::Building),
+            "road" | "street" => Some(Self::Road),
+            "grass" | "lawn" => Some(Self::Grass),
+            "mountain" | "mountains" => Some(Self::Mountain),
+            "car" | "vehicle" => Some(Self::Car),
+            "water" | "sea" | "lake" | "river" => Some(Self::Water),
+            _ => None,
+        }
+    }
+
+    pub fn label(self, en: bool) -> &'static str {
+        match (en, self) {
+            (true, Self::Sky) => "Sky",
+            (true, Self::Person) => "Person",
+            (true, Self::Tree) => "Tree",
+            (true, Self::Building) => "Building",
+            (true, Self::Road) => "Road",
+            (true, Self::Grass) => "Grass",
+            (true, Self::Mountain) => "Mountain",
+            (true, Self::Car) => "Car",
+            (true, Self::Water) => "Water",
+            (false, Self::Sky) => "空",
+            (false, Self::Person) => "人物",
+            (false, Self::Tree) => "木・緑",
+            (false, Self::Building) => "建物",
+            (false, Self::Road) => "道路",
+            (false, Self::Grass) => "芝・草",
+            (false, Self::Mountain) => "山",
+            (false, Self::Car) => "車",
+            (false, Self::Water) => "水辺",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CutoutMode {
@@ -70,7 +167,12 @@ pub struct ModelInventory {
     pub birefnet: Option<PathBuf>,
     pub isnet: Option<PathBuf>,
     pub sam_encoder: Option<PathBuf>,
+    pub sam_decoder: Option<PathBuf>,
     pub focalraw_v4: Option<PathBuf>,
+    pub segformer: Option<PathBuf>,
+    pub lama: Option<PathBuf>,
+    pub clipseg: Option<PathBuf>,
+    pub clipseg_tok: Option<PathBuf>,
 }
 
 impl ModelInventory {
@@ -80,6 +182,22 @@ impl ModelInventory {
 
     pub fn has_focalraw_v4(&self) -> bool {
         self.isnet.is_some() && self.sam_encoder.is_some() && self.focalraw_v4.is_some()
+    }
+
+    pub fn has_segformer(&self) -> bool {
+        self.segformer.is_some()
+    }
+
+    pub fn has_lama(&self) -> bool {
+        self.lama.is_some()
+    }
+
+    pub fn has_sam_click(&self) -> bool {
+        self.sam_encoder.is_some() && self.sam_decoder.is_some()
+    }
+
+    pub fn has_clipseg(&self) -> bool {
+        self.clipseg.is_some() && self.clipseg_tok.is_some()
     }
 }
 
@@ -115,22 +233,39 @@ pub fn discover_models() -> ModelInventory {
     let birefnet = find_model_file(&dirs, "birefnet_lite.onnx");
     let isnet = find_model_file(&dirs, "isnet-general-use.onnx");
     let sam_encoder = find_model_file(&dirs, "mobile_sam_encoder.onnx");
+    let sam_decoder = find_model_file(&dirs, "mobile_sam_decoder.onnx");
     let focalraw_v4 = find_model_file(&dirs, "focalraw_decoder_v4.onnx");
+    let segformer = find_model_file(&dirs, "segformer_b2_ade_q.onnx");
+    let lama = find_model_file(&dirs, "lama_fp32.onnx");
+    let clipseg = find_model_file(&dirs, "clipseg_q.onnx");
+    let clipseg_tok = find_model_file(&dirs, "clipseg_tokenizer.json");
     let dir = dirs.into_iter().find(|d| d.is_dir());
     ModelInventory {
         dir,
         birefnet,
         isnet,
         sam_encoder,
+        sam_decoder,
         focalraw_v4,
+        segformer,
+        lama,
+        clipseg,
+        clipseg_tok,
     }
 }
+
+type CachedSamEmb = (u64, u32, u32, Vec<f32>);
 
 struct SessionCache {
     birefnet: Option<(PathBuf, Session)>,
     isnet: Option<(PathBuf, Session)>,
     sam_enc: Option<(PathBuf, Session)>,
+    sam_dec: Option<(PathBuf, Session)>,
     dec_v4: Option<(PathBuf, Session)>,
+    segformer: Option<(PathBuf, Session)>,
+    lama: Option<(PathBuf, Session)>,
+    clipseg: Option<(PathBuf, Session)>,
+    sam_emb_cache: Option<CachedSamEmb>,
 }
 
 fn cache() -> &'static Mutex<SessionCache> {
@@ -140,7 +275,12 @@ fn cache() -> &'static Mutex<SessionCache> {
             birefnet: None,
             isnet: None,
             sam_enc: None,
+            sam_dec: None,
             dec_v4: None,
+            segformer: None,
+            lama: None,
+            clipseg: None,
+            sam_emb_cache: None,
         })
     })
 }
@@ -275,7 +415,34 @@ fn box_filter_f32(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
 }
 
 /// Edge-preserving grayscale Guided Filter (He et al.) snapping upsampled alpha masks to crisp RGB edges.
+/// Automatically downsamples very high-resolution images (> ~3.8 MP) to bound peak RAM usage.
 pub fn fast_guided_filter(
+    guide: &RgbaImage,
+    src_prob: &[f32],
+    radius: usize,
+    eps: f32,
+) -> Vec<f32> {
+    let (w_u, h_u) = guide.dimensions();
+    let (w, h) = (w_u as usize, h_u as usize);
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    let n = w * h;
+    if n > GF_MAX_PIXELS {
+        let scale = (GF_MAX_PIXELS as f32 / n as f32).sqrt();
+        let sw = ((w as f32 * scale).round() as usize).max(1);
+        let sh = ((h as f32 * scale).round() as usize).max(1);
+        let small_guide =
+            image::imageops::resize(guide, sw as u32, sh as u32, FilterType::Triangle);
+        let small_prob = resize_plane_bilinear(src_prob, w, h, sw, sh);
+        let small_r = ((radius as f32 * scale).round() as usize).max(2);
+        let small_out = fast_guided_filter_raw(&small_guide, &small_prob, small_r, eps);
+        return resize_plane_bilinear(&small_out, sw, sh, w, h);
+    }
+    fast_guided_filter_raw(guide, src_prob, radius, eps)
+}
+
+fn fast_guided_filter_raw(
     guide: &RgbaImage,
     src_prob: &[f32],
     radius: usize,
@@ -503,10 +670,447 @@ fn run_focalraw_v4(src: &RgbaImage, inv: &ModelInventory) -> Result<GrayImage, S
         slice.iter().map(|&v| sigmoid(v)).collect()
     };
 
-    // 4. Upsample + edge-preserving Guided Filter at native resolution
+    // 4. Upsample + edge-preserving Guided Filter at native resolution (bounded RAM)
     let up = resize_plane_bilinear(&prob256, 256, 256, ow as usize, oh as usize);
     let refined = fast_guided_filter(src, &up, 4, 1e-3);
     Ok(plane_to_gray_u8(&refined, ow, oh))
+}
+
+fn img_fingerprint(src: &RgbaImage) -> u64 {
+    let (w, h) = src.dimensions();
+    let mut hsh: u64 = 0xcbf2_9ce4_8422_2325 ^ ((w as u64) << 32) ^ (h as u64);
+    let raw = src.as_raw();
+    let step = (raw.len() / 256).max(1);
+    for &b in raw.iter().step_by(step) {
+        hsh ^= b as u64;
+        hsh = hsh.wrapping_mul(0x0100_0000_01b3);
+    }
+    hsh
+}
+
+fn get_or_compute_sam_emb(src: &RgbaImage, sam_p: &Path) -> Result<Vec<f32>, String> {
+    let (ow, oh) = src.dimensions();
+    let fp = img_fingerprint(src);
+    {
+        let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cfp, cw, ch, ref emb)) = guard.sam_emb_cache {
+            if cfp == fp && cw == ow && ch == oh {
+                return Ok(emb.clone());
+            }
+        }
+    }
+    let scale = 1024.0 / ow.max(oh).max(1) as f32;
+    let sw = (ow as f32 * scale).round().max(1.0) as u32;
+    let sh = (oh as f32 * scale).round().max(1.0) as u32;
+    let sam_img = image::imageops::resize(src, sw, sh, FilterType::Triangle);
+    let mut sam_hwc = Vec::with_capacity((sw * sh * 3) as usize);
+    for px in sam_img.pixels() {
+        sam_hwc.push(px[0] as f32);
+        sam_hwc.push(px[1] as f32);
+        sam_hwc.push(px[2] as f32);
+    }
+    let sam_tensor = Tensor::from_array(([sh as usize, sw as usize, 3], sam_hwc))
+        .map_err(|e| format!("sam tensor: {e}"))?;
+    let emb: Vec<f32> = {
+        let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let v: Vec<f32> = {
+            let sess = ensure_slot(&mut guard.sam_enc, sam_p)?;
+            let outs = sess
+                .run(ort::inputs!["input_image" => sam_tensor])
+                .map_err(|e| format!("sam run: {e}"))?;
+            let (_, slice) = outs["image_embeddings"]
+                .try_extract_tensor::<f32>()
+                .map_err(|e| format!("sam extract: {e}"))?;
+            slice.to_vec()
+        };
+        guard.sam_emb_cache = Some((fp, ow, oh, v.clone()));
+        v
+    };
+    Ok(emb)
+}
+
+/// ADE20K semantic class mask selection via SegFormer-B2 (`segformer_b2_ade_q.onnx`).
+/// Returns `(mask, area_pct, elapsed_ms)`.
+pub fn run_segformer_class(
+    src: &RgbaImage,
+    class: SegClass,
+) -> Result<(GrayImage, f32, f32), String> {
+    let t0 = Instant::now();
+    let inv = discover_models();
+    let p = inv
+        .segformer
+        .as_deref()
+        .ok_or("segformer_b2_ade_q.onnx not found")?;
+    let (ow, oh) = src.dimensions();
+    let inp = preprocess_nchw(src, 512, IMAGENET_MEAN, IMAGENET_STD);
+    let tensor = Tensor::from_array(([1usize, 3, 512, 512], inp))
+        .map_err(|e| format!("segformer tensor: {e}"))?;
+    let target_id = class.ade_id();
+    let (lh, lw, prob_small): (usize, usize, Vec<f32>) = {
+        let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let sess = ensure_slot(&mut guard.segformer, p)?;
+        let outs = sess
+            .run(ort::inputs!["pixel_values" => tensor])
+            .map_err(|e| format!("segformer run: {e}"))?;
+        let (shape, slice) = outs["logits"]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("segformer extract: {e}"))?;
+        if shape.len() != 4 {
+            return Err(format!("segformer unexpected shape: {shape:?}"));
+        }
+        let num_cls = shape[1] as usize;
+        let lh = shape[2] as usize;
+        let lw = shape[3] as usize;
+        if target_id >= num_cls {
+            return Err(format!("segformer class {target_id} >= {num_cls}"));
+        }
+        let hw = lh * lw;
+        let mut prob = vec![0.0f32; hw];
+        for i in 0..hw {
+            let mut mx = f32::NEG_INFINITY;
+            for c in 0..num_cls {
+                let v = slice[c * hw + i];
+                if v > mx {
+                    mx = v;
+                }
+            }
+            let mut denom = 0.0f32;
+            for c in 0..num_cls {
+                denom += (slice[c * hw + i] - mx).exp();
+            }
+            let num = (slice[target_id * hw + i] - mx).exp();
+            prob[i] = (num / denom.max(1e-9)).clamp(0.0, 1.0);
+        }
+        (lh, lw, prob)
+    };
+    let up = resize_plane_bilinear(&prob_small, lw, lh, ow as usize, oh as usize);
+    let mask = plane_to_gray_u8(&up, ow, oh);
+    let fg = mask.pixels().filter(|px| px[0] >= 128).count();
+    let pct = fg as f32 * 100.0 / (ow.max(1) * oh.max(1)) as f32;
+    Ok((mask, pct, t0.elapsed().as_secs_f32() * 1000.0))
+}
+
+/// Offline object removal via LaMa ONNX (`lama_fp32.onnx`).
+/// Erase pixels where `erase_mask >= 128`; unmasked pixels remain exact with a soft feathered seam.
+pub fn run_lama_inpaint(
+    src: &RgbaImage,
+    erase_mask: &GrayImage,
+) -> Result<(RgbaImage, f32), String> {
+    let t0 = Instant::now();
+    let inv = discover_models();
+    let p = inv.lama.as_deref().ok_or("lama_fp32.onnx not found")?;
+    let (ow, oh) = src.dimensions();
+    if erase_mask.dimensions() != (ow, oh) {
+        return Err("erase mask size does not match image".into());
+    }
+    let img_512 = image::imageops::resize(src, 512, 512, FilterType::Triangle);
+    let msk_512 = image::imageops::resize(erase_mask, 512, 512, FilterType::Nearest);
+    let hw = 512 * 512;
+    let mut x_img = vec![0.0f32; 3 * hw];
+    let mut x_msk = vec![0.0f32; hw];
+    for (i, px) in img_512.pixels().enumerate() {
+        x_img[i] = px[0] as f32 / 255.0;
+        x_img[hw + i] = px[1] as f32 / 255.0;
+        x_img[2 * hw + i] = px[2] as f32 / 255.0;
+    }
+    for (i, px) in msk_512.pixels().enumerate() {
+        x_msk[i] = if px[0] >= 128 { 1.0 } else { 0.0 };
+    }
+    let t_img = Tensor::from_array(([1usize, 3, 512, 512], x_img))
+        .map_err(|e| format!("lama img tensor: {e}"))?;
+    let t_msk = Tensor::from_array(([1usize, 1, 512, 512], x_msk))
+        .map_err(|e| format!("lama mask tensor: {e}"))?;
+    let out_planes: [Vec<f32>; 3] = {
+        let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let sess = ensure_slot(&mut guard.lama, p)?;
+        let outs = sess
+            .run(ort::inputs!["image" => t_img, "mask" => t_msk])
+            .map_err(|e| format!("lama run: {e}"))?;
+        let (_, slice) = outs["output"]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("lama extract: {e}"))?;
+        let vmax = slice.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let scale = if vmax <= 1.5 { 255.0 } else { 1.0 };
+        let r = slice[0..hw]
+            .iter()
+            .map(|&v| (v * scale).clamp(0.0, 255.0))
+            .collect();
+        let g = slice[hw..2 * hw]
+            .iter()
+            .map(|&v| (v * scale).clamp(0.0, 255.0))
+            .collect();
+        let b = slice[2 * hw..3 * hw]
+            .iter()
+            .map(|&v| (v * scale).clamp(0.0, 255.0))
+            .collect();
+        [r, g, b]
+    };
+    let r_full = resize_plane_bilinear(&out_planes[0], 512, 512, ow as usize, oh as usize);
+    let g_full = resize_plane_bilinear(&out_planes[1], 512, 512, ow as usize, oh as usize);
+    let b_full = resize_plane_bilinear(&out_planes[2], 512, 512, ow as usize, oh as usize);
+    let alpha_raw: Vec<f32> = erase_mask
+        .pixels()
+        .map(|px| if px[0] >= 128 { 1.0 } else { 0.0 })
+        .collect();
+    let alpha_soft = box_filter_f32(&alpha_raw, ow as usize, oh as usize, 3);
+    let mut out = src.clone();
+    for (i, px) in out.pixels_mut().enumerate() {
+        let a = alpha_soft[i].clamp(0.0, 1.0);
+        if a > 0.001 {
+            px[0] = (px[0] as f32 * (1.0 - a) + r_full[i] * a)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            px[1] = (px[1] as f32 * (1.0 - a) + g_full[i] * a)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            px[2] = (px[2] as f32 * (1.0 - a) + b_full[i] * a)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+    Ok((out, t0.elapsed().as_secs_f32() * 1000.0))
+}
+
+/// Interactive click-prompt object selection via MobileSAM (`mobile_sam_encoder` + `mobile_sam_decoder`).
+/// `points`: normalized `(x_01, y_01, label)` where `label == 1` is foreground, `0` is background.
+/// Reuses cached encoder embedding on repeated clicks for the same image.
+pub fn run_sam_click(
+    src: &RgbaImage,
+    points: &[(f32, f32, i32)],
+) -> Result<(GrayImage, f32, f32), String> {
+    if points.is_empty() {
+        return Err("at least one click point is required".into());
+    }
+    let t0 = Instant::now();
+    let inv = discover_models();
+    let enc_p = inv
+        .sam_encoder
+        .as_deref()
+        .ok_or("mobile_sam_encoder.onnx not found")?;
+    let dec_p = inv
+        .sam_decoder
+        .as_deref()
+        .ok_or("mobile_sam_decoder.onnx not found")?;
+    let (ow, oh) = src.dimensions();
+    let emb = get_or_compute_sam_emb(src, enc_p)?;
+    let scale = 1024.0 / ow.max(oh).max(1) as f32;
+    let n = points.len() + 1;
+    let mut coords = Vec::with_capacity(n * 2);
+    let mut labels = Vec::with_capacity(n);
+    for &(xn, yn, lbl) in points {
+        coords.push(xn.clamp(0.0, 1.0) * ow as f32 * scale);
+        coords.push(yn.clamp(0.0, 1.0) * oh as f32 * scale);
+        labels.push(if lbl == 0 { 0.0f32 } else { 1.0f32 });
+    }
+    coords.push(0.0);
+    coords.push(0.0);
+    labels.push(-1.0);
+
+    let t_emb =
+        Tensor::from_array(([1usize, 256, 64, 64], emb)).map_err(|e| format!("sam emb: {e}"))?;
+    let t_pts =
+        Tensor::from_array(([1usize, n, 2], coords)).map_err(|e| format!("sam pts: {e}"))?;
+    let t_lbl = Tensor::from_array(([1usize, n], labels)).map_err(|e| format!("sam lbl: {e}"))?;
+    let t_msk_in = Tensor::from_array(([1usize, 1, 256, 256], vec![0.0f32; 256 * 256]))
+        .map_err(|e| format!("sam msk_in: {e}"))?;
+    let t_has =
+        Tensor::from_array(([1usize], vec![0.0f32])).map_err(|e| format!("sam has: {e}"))?;
+    let t_sz = Tensor::from_array(([2usize], vec![oh as f32, ow as f32]))
+        .map_err(|e| format!("sam orig_sz: {e}"))?;
+
+    let (mask_vec, iou_pred): (Vec<f32>, f32) = {
+        let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let sess = ensure_slot(&mut guard.sam_dec, dec_p)?;
+        let outs = sess
+            .run(ort::inputs![
+                "image_embeddings" => t_emb,
+                "point_coords" => t_pts,
+                "point_labels" => t_lbl,
+                "mask_input" => t_msk_in,
+                "has_mask_input" => t_has,
+                "orig_im_size" => t_sz
+            ])
+            .map_err(|e| format!("sam dec run: {e}"))?;
+        let (_, m_slice) = outs["masks"]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("sam dec masks: {e}"))?;
+        let (_, i_slice) = outs["iou_predictions"]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("sam dec iou: {e}"))?;
+        let m = m_slice.iter().take((ow * oh) as usize).copied().collect();
+        let iou = i_slice.first().copied().unwrap_or(0.0);
+        (m, iou)
+    };
+    let mut mask = GrayImage::new(ow, oh);
+    for (i, px) in mask.pixels_mut().enumerate() {
+        let v = mask_vec.get(i).copied().unwrap_or(-1.0);
+        *px = Luma([if v > 0.0 { 255 } else { 0 }]);
+    }
+    Ok((mask, iou_pred, t0.elapsed().as_secs_f32() * 1000.0))
+}
+
+struct ClipBpe {
+    vocab: std::collections::HashMap<String, i64>,
+    ranks: std::collections::HashMap<(String, String), usize>,
+    bos: i64,
+    eos: i64,
+}
+
+impl ClipBpe {
+    fn load(path: &Path) -> Result<Self, String> {
+        let raw = std::fs::read_to_string(path).map_err(|e| format!("clip tok read: {e}"))?;
+        let v: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|e| format!("clip tok json: {e}"))?;
+        let vocab_obj = v
+            .pointer("/model/vocab")
+            .and_then(|x| x.as_object())
+            .ok_or("missing /model/vocab")?;
+        let mut vocab = std::collections::HashMap::with_capacity(vocab_obj.len());
+        for (k, id) in vocab_obj {
+            if let Some(n) = id.as_i64() {
+                vocab.insert(k.clone(), n);
+            }
+        }
+        let merges_arr = v
+            .pointer("/model/merges")
+            .and_then(|x| x.as_array())
+            .ok_or("missing /model/merges")?;
+        let mut ranks = std::collections::HashMap::with_capacity(merges_arr.len());
+        for (idx, item) in merges_arr.iter().enumerate() {
+            if let Some(s) = item.as_str() {
+                let mut parts = s.split_whitespace();
+                if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
+                    ranks.insert((a.to_string(), b.to_string()), idx);
+                }
+            } else if let Some(pair) = item.as_array() {
+                if pair.len() == 2 {
+                    if let (Some(a), Some(b)) = (pair[0].as_str(), pair[1].as_str()) {
+                        ranks.insert((a.to_string(), b.to_string()), idx);
+                    }
+                }
+            }
+        }
+        let bos = *vocab
+            .get("<|startoftext|>")
+            .ok_or("missing <|startoftext|>")?;
+        let eos = *vocab.get("<|endoftext|>").ok_or("missing <|endoftext|>")?;
+        Ok(Self {
+            vocab,
+            ranks,
+            bos,
+            eos,
+        })
+    }
+
+    fn bpe(&self, word: &str) -> Vec<String> {
+        let chars: Vec<char> = word.chars().collect();
+        if chars.is_empty() {
+            return Vec::new();
+        }
+        let mut toks: Vec<String> = chars[..chars.len() - 1]
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
+        toks.push(format!("{}</w>", chars[chars.len() - 1]));
+        while toks.len() > 1 {
+            let mut best_idx = None;
+            let mut best_rank = usize::MAX;
+            for i in 0..toks.len() - 1 {
+                if let Some(&r) = self.ranks.get(&(toks[i].clone(), toks[i + 1].clone())) {
+                    if r < best_rank {
+                        best_rank = r;
+                        best_idx = Some(i);
+                    }
+                }
+            }
+            let Some(bi) = best_idx else { break };
+            let merged = format!("{}{}", toks[bi], toks[bi + 1]);
+            toks.splice(bi..=bi + 1, [merged]);
+        }
+        toks
+    }
+
+    fn encode(&self, text: &str, max_len: usize) -> (Vec<i64>, Vec<i64>) {
+        let mut ids = vec![self.bos];
+        for raw_w in text
+            .to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '\'')
+        {
+            if raw_w.is_empty() {
+                continue;
+            }
+            for t in self.bpe(raw_w) {
+                if let Some(&id) = self.vocab.get(&t) {
+                    ids.push(id);
+                }
+            }
+        }
+        ids.push(self.eos);
+        if ids.len() > max_len {
+            ids.truncate(max_len);
+            if let Some(last) = ids.last_mut() {
+                *last = self.eos;
+            }
+        }
+        let att_len = ids.len();
+        let mut mask = vec![1i64; att_len];
+        while ids.len() < max_len {
+            ids.push(0);
+            mask.push(0);
+        }
+        (ids, mask)
+    }
+}
+
+fn clip_tok(path: &Path) -> Result<&'static ClipBpe, String> {
+    static TOK: OnceLock<Result<ClipBpe, String>> = OnceLock::new();
+    TOK.get_or_init(|| ClipBpe::load(path))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Open-vocabulary text-prompt mask selection via CLIPSeg (`clipseg_q.onnx` + `clipseg_tokenizer.json`).
+/// Returns `(mask, area_pct, elapsed_ms)`.
+pub fn run_clipseg_text(src: &RgbaImage, prompt: &str) -> Result<(GrayImage, f32, f32), String> {
+    let clean = prompt.trim();
+    if clean.is_empty() {
+        return Err("prompt is empty".into());
+    }
+    let t0 = Instant::now();
+    let inv = discover_models();
+    let m_p = inv.clipseg.as_deref().ok_or("clipseg_q.onnx not found")?;
+    let tok_p = inv
+        .clipseg_tok
+        .as_deref()
+        .ok_or("clipseg_tokenizer.json not found")?;
+    let tok = clip_tok(tok_p)?;
+    let (ids, att) = tok.encode(clean, 16);
+    let (ow, oh) = src.dimensions();
+    let pv = preprocess_nchw(src, 352, CLIP_MEAN, CLIP_STD);
+    let t_ids = Tensor::from_array(([1usize, 16], ids)).map_err(|e| format!("clip ids: {e}"))?;
+    let t_att = Tensor::from_array(([1usize, 16], att)).map_err(|e| format!("clip att: {e}"))?;
+    let t_pv =
+        Tensor::from_array(([1usize, 3, 352, 352], pv)).map_err(|e| format!("clip pv: {e}"))?;
+    let prob352: Vec<f32> = {
+        let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let sess = ensure_slot(&mut guard.clipseg, m_p)?;
+        let outs = sess
+            .run(ort::inputs![
+                "input_ids" => t_ids,
+                "pixel_values" => t_pv,
+                "attention_mask" => t_att
+            ])
+            .map_err(|e| format!("clipseg run: {e}"))?;
+        let (_, slice) = outs["logits"]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("clipseg extract: {e}"))?;
+        slice.iter().take(352 * 352).map(|&v| sigmoid(v)).collect()
+    };
+    let up = resize_plane_bilinear(&prob352, 352, 352, ow as usize, oh as usize);
+    let mask = plane_to_gray_u8(&up, ow, oh);
+    let fg = mask.pixels().filter(|px| px[0] >= 128).count();
+    let pct = fg as f32 * 100.0 / (ow.max(1) * oh.max(1)) as f32;
+    Ok((mask, pct, t0.elapsed().as_secs_f32() * 1000.0))
 }
 
 /// Run subject cutout using the requested mode (auto-falling back safely to K-Means if models missing).
@@ -580,5 +1184,35 @@ mod tests {
         let (m, used, _) = run_cutout(&img, CutoutMode::FastKMeans);
         assert_eq!(used, "fast_kmeans");
         assert_eq!(m.dimensions(), (64, 64));
+    }
+
+    #[test]
+    fn seg_class_roundtrip() {
+        for c in SegClass::ALL {
+            assert_eq!(SegClass::from_api_str(c.api_str()), Some(c));
+        }
+        assert_eq!(SegClass::Sky.ade_id(), 2);
+        assert_eq!(SegClass::from_api_str("unknown"), None);
+    }
+
+    #[test]
+    fn clip_bpe_basic_encode() {
+        let mut vocab = std::collections::HashMap::new();
+        vocab.insert("<|startoftext|>".into(), 49406);
+        vocab.insert("<|endoftext|>".into(), 49407);
+        vocab.insert("sky</w>".into(), 2390);
+        let mut ranks = std::collections::HashMap::new();
+        ranks.insert(("s".into(), "k".into()), 0);
+        ranks.insert(("sk".into(), "y</w>".into()), 1);
+        let tok = ClipBpe {
+            vocab,
+            ranks,
+            bos: 49406,
+            eos: 49407,
+        };
+        let (ids, att) = tok.encode("Sky!", 8);
+        assert_eq!(ids[..3], [49406, 2390, 49407]);
+        assert_eq!(att[..3], [1, 1, 1]);
+        assert_eq!(att[3..], [0, 0, 0, 0, 0]);
     }
 }

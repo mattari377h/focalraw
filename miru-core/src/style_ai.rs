@@ -828,6 +828,78 @@ pub fn predict_user_style_lang(
     predict_user_style_in_dir_lang(&user_profile_dir(), username, preview, en)
 }
 
+/// Export the user's style profile JSON to a chosen file path (`0600` on Unix).
+pub fn export_profile_json(username: &str, out_path: &Path) -> Result<usize, String> {
+    let src = profile_path_for(&user_profile_dir(), username);
+    if !src.is_file() {
+        return Err("style profile not found".into());
+    }
+    let raw = fs::read_to_string(&src).map_err(|e| format!("read profile: {e}"))?;
+    let v: Value = serde_json::from_str(&raw).map_err(|e| format!("invalid profile json: {e}"))?;
+    let count = v
+        .get("edit_history")
+        .and_then(|x| x.as_array())
+        .map(Vec::len)
+        .unwrap_or(0);
+    if let Some(par) = out_path.parent() {
+        if !par.as_os_str().is_empty() {
+            fs::create_dir_all(par).map_err(|e| format!("mkdir: {e}"))?;
+        }
+    }
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut f = opts.open(out_path).map_err(|e| format!("open out: {e}"))?;
+    f.write_all(raw.as_bytes())
+        .map_err(|e| format!("write out: {e}"))?;
+    Ok(count)
+}
+
+/// Import and validate a style profile JSON (<= 2 MB) into the active user's profile atomically.
+pub fn import_profile_json(in_path: &Path, username: &str) -> Result<usize, String> {
+    const MAX_PROFILE_BYTES: u64 = 2 * 1024 * 1024;
+    let meta = fs::metadata(in_path).map_err(|e| format!("stat import: {e}"))?;
+    if meta.len() > MAX_PROFILE_BYTES {
+        return Err("profile file exceeds 2 MB limit".into());
+    }
+    let raw = fs::read_to_string(in_path).map_err(|e| format!("read import: {e}"))?;
+    let v: Value = serde_json::from_str(&raw).map_err(|e| format!("invalid profile json: {e}"))?;
+    let hist = v
+        .get("edit_history")
+        .and_then(|x| x.as_array())
+        .ok_or("missing edit_history array")?;
+    let trimmed: Vec<Value> = if hist.len() > MAX_HISTORY {
+        hist[hist.len() - MAX_HISTORY..].to_vec()
+    } else {
+        hist.clone()
+    };
+    let dir = user_profile_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
+    #[cfg(unix)]
+    {
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
+    let payload = json!({
+        "user": sanitize_username(username),
+        "version": v.get("version").and_then(|x| x.as_u64()).unwrap_or(3),
+        "edit_history": trimmed,
+    });
+    let dest = profile_path_for(&dir, username);
+    let tmp = dest.with_extension("json.tmp");
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut f = opts.open(&tmp).map_err(|e| format!("open tmp: {e}"))?;
+    let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| format!("json: {e}"))?;
+    f.write_all(&bytes).map_err(|e| format!("write: {e}"))?;
+    f.sync_all().map_err(|e| format!("sync: {e}"))?;
+    drop(f);
+    fs::rename(&tmp, &dest).map_err(|e| format!("rename: {e}"))?;
+    Ok(trimmed.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

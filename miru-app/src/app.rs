@@ -11,14 +11,20 @@ use egui::{
 use image::RgbaImage;
 use miru_core::export::export_document_with_quality;
 use miru_core::model::{Adjustments, BlendMode, CurveChannel, Document, Layer, RawMode};
-use miru_core::neural_cutout::{discover_models, run_cutout, CutoutMode, ModelInventory};
+use miru_core::neural_cutout::{
+    discover_models, run_clipseg_text, run_cutout, run_lama_inpaint, run_sam_click,
+    run_segformer_class, CutoutMode, ModelInventory, SegClass,
+};
 use miru_core::pipeline::{
     composite_document, composite_original, compute_auto_levels, compute_exact_wb,
     find_auto_wb_point, Histogram,
 };
 use miru_core::presets::ColorPreset;
 use miru_core::raw::{decode_image_with_note, decode_thumbnail, is_supported_image};
-use miru_core::style_ai::{predict_user_style_lang, profile_summary, record_user_style_lang};
+use miru_core::style_ai::{
+    export_profile_json, import_profile_json, predict_user_style_lang, profile_summary,
+    record_user_style_lang,
+};
 use miru_core::tools::{
     apply_brush_dab, apply_healing_brush, apply_mask_dab, apply_selection_action, crop_doc,
     delete_active_layer, duplicate_active_layer, flatten_doc, flip_doc, merge_down_active_layer,
@@ -45,6 +51,7 @@ enum ActiveTool {
     Crop,
     RectSelect,
     EllipseSelect,
+    SamSelect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +73,9 @@ pub struct MiruPhotoApp {
     doc: Document,
     raw_mode: RawMode,
     cutout_mode: CutoutMode,
+    seg_class: SegClass,
+    clip_prompt: String,
+    sam_points: Vec<(f32, f32, i32)>,
     model_inventory: ModelInventory,
     show_original: bool,
     display_mask: bool,
@@ -163,6 +173,9 @@ impl MiruPhotoApp {
             doc: Document::default(),
             raw_mode: saved_raw,
             cutout_mode: CutoutMode::Auto,
+            seg_class: SegClass::Sky,
+            clip_prompt: "sky".into(),
+            sam_points: Vec::new(),
             model_inventory: discover_models(),
             show_original: false,
             display_mask: false,
@@ -910,7 +923,242 @@ impl MiruPhotoApp {
                         "dir": inv.dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
                         "birefnet_hq": inv.has_birefnet(),
                         "focalraw_v4": inv.has_focalraw_v4(),
+                        "segformer": inv.has_segformer(),
+                        "lama": inv.has_lama(),
+                        "sam_click": inv.has_sam_click(),
+                        "clipseg": inv.has_clipseg(),
                     }),
+                )
+            }
+            "select_class" => {
+                let cls_s = req
+                    .payload
+                    .get("class")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("sky");
+                let Some(cls) = SegClass::from_api_str(cls_s) else {
+                    let _ = req
+                        .reply
+                        .send((400, json!({"ok": false, "error": "invalid class"})));
+                    return;
+                };
+                if let Some(l) = self.doc.active_layer_ref() {
+                    match run_segformer_class(&l.image, cls) {
+                        Ok((mask, pct, ms)) => {
+                            self.doc.push_undo();
+                            if let Some(l) = self.doc.active_layer_mut() {
+                                l.set_mask(Some(mask));
+                            }
+                            self.doc.invalidate_composite();
+                            self.status_msg = format!(
+                                "{}: {} ({pct:.1}%, {ms:.0} ms)",
+                                self.lang.t("AI選択完了", "AI select done"),
+                                cls.label(self.lang == Lang::En)
+                            );
+                            (
+                                200,
+                                json!({"ok": true, "class": cls.api_str(), "area_pct": pct, "elapsed_ms": ms}),
+                            )
+                        }
+                        Err(e) => (500, json!({"ok": false, "error": e})),
+                    }
+                } else {
+                    (400, json!({"ok": false, "error": "no active layer"}))
+                }
+            }
+            "select_text" => {
+                let prompt = req
+                    .payload
+                    .get("prompt")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if let Some(l) = self.doc.active_layer_ref() {
+                    match run_clipseg_text(&l.image, prompt) {
+                        Ok((mask, pct, ms)) => {
+                            self.doc.push_undo();
+                            if let Some(l) = self.doc.active_layer_mut() {
+                                l.set_mask(Some(mask));
+                            }
+                            self.doc.invalidate_composite();
+                            self.status_msg = format!(
+                                "{}: \"{prompt}\" ({pct:.1}%, {ms:.0} ms)",
+                                self.lang.t("テキスト選択完了", "Text select done")
+                            );
+                            (
+                                200,
+                                json!({"ok": true, "prompt": prompt, "area_pct": pct, "elapsed_ms": ms}),
+                            )
+                        }
+                        Err(e) => (400, json!({"ok": false, "error": e})),
+                    }
+                } else {
+                    (400, json!({"ok": false, "error": "no active layer"}))
+                }
+            }
+            "sam_click" => {
+                let mut pts: Vec<(f32, f32, i32)> = Vec::new();
+                if let Some(arr) = req.payload.get("points").and_then(|v| v.as_array()) {
+                    for p in arr {
+                        let x = p.get("x").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+                        let y = p.get("y").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+                        let lbl = p.get("label").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
+                        pts.push((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), lbl));
+                    }
+                }
+                if let Some(l) = self.doc.active_layer_ref() {
+                    match run_sam_click(&l.image, &pts) {
+                        Ok((mask, iou, ms)) => {
+                            self.sam_points = pts;
+                            self.doc.push_undo();
+                            if let Some(l) = self.doc.active_layer_mut() {
+                                l.set_mask(Some(mask));
+                            }
+                            self.doc.invalidate_composite();
+                            self.status_msg = format!("MobileSAM: IoU={iou:.3} ({ms:.0} ms)");
+                            (
+                                200,
+                                json!({"ok": true, "iou_pred": iou, "elapsed_ms": ms, "points": self.sam_points.len()}),
+                            )
+                        }
+                        Err(e) => (400, json!({"ok": false, "error": e})),
+                    }
+                } else {
+                    (400, json!({"ok": false, "error": "no active layer"}))
+                }
+            }
+            "inpaint_mask" => {
+                let mask_opt = req
+                    .payload
+                    .get("mask_path")
+                    .and_then(|v| v.as_str())
+                    .and_then(|mp| {
+                        if mp.contains('\0') {
+                            return None;
+                        }
+                        image::open(mp).ok().map(|im| im.to_luma8())
+                    })
+                    .or_else(|| self.doc.active_layer_ref().and_then(|l| l.mask.clone()));
+                if let (Some(l), Some(msk)) = (self.doc.active_layer_ref(), mask_opt) {
+                    match run_lama_inpaint(&l.image, &msk) {
+                        Ok((cleaned, ms)) => {
+                            self.doc.push_undo();
+                            if let Some(l) = self.doc.active_layer_mut() {
+                                l.image = cleaned;
+                                l.set_mask(None);
+                                l.refresh_preview();
+                                l.bump_dirty();
+                            }
+                            self.doc.invalidate_composite();
+                            self.status_msg = format!(
+                                "{} ({ms:.0} ms)",
+                                self.lang.t("LaMa 不要物消去完了", "LaMa erase done")
+                            );
+                            (200, json!({"ok": true, "elapsed_ms": ms}))
+                        }
+                        Err(e) => (500, json!({"ok": false, "error": e})),
+                    }
+                } else {
+                    (
+                        400,
+                        json!({"ok": false, "error": "no active layer or mask"}),
+                    )
+                }
+            }
+            "export_style" => {
+                let Some(p_str) = req.payload.get("path").and_then(|v| v.as_str()) else {
+                    let _ = req
+                        .reply
+                        .send((400, json!({"ok": false, "error": "missing path"})));
+                    return;
+                };
+                if p_str.contains('\0') {
+                    let _ = req
+                        .reply
+                        .send((400, json!({"ok": false, "error": "null byte in path"})));
+                    return;
+                }
+                match export_profile_json(&self.username, Path::new(p_str)) {
+                    Ok(n) => (200, json!({"ok": true, "entries": n, "path": p_str})),
+                    Err(e) => (400, json!({"ok": false, "error": e})),
+                }
+            }
+            "import_style" => {
+                let Some(p_str) = req.payload.get("path").and_then(|v| v.as_str()) else {
+                    let _ = req
+                        .reply
+                        .send((400, json!({"ok": false, "error": "missing path"})));
+                    return;
+                };
+                if p_str.contains('\0') {
+                    let _ = req
+                        .reply
+                        .send((400, json!({"ok": false, "error": "null byte in path"})));
+                    return;
+                }
+                match import_profile_json(Path::new(p_str), &self.username) {
+                    Ok(n) => (
+                        200,
+                        json!({"ok": true, "entries": n, "user": self.username}),
+                    ),
+                    Err(e) => (400, json!({"ok": false, "error": e})),
+                }
+            }
+            "batch_auto_edit" => {
+                let Some(out_dir_s) = req.payload.get("out_dir").and_then(|v| v.as_str()) else {
+                    let _ = req
+                        .reply
+                        .send((400, json!({"ok": false, "error": "missing out_dir"})));
+                    return;
+                };
+                if out_dir_s.contains('\0') {
+                    let _ = req
+                        .reply
+                        .send((400, json!({"ok": false, "error": "null byte in path"})));
+                    return;
+                }
+                let out_dir = PathBuf::from(out_dir_s);
+                if let Err(e) = fs::create_dir_all(&out_dir) {
+                    let _ = req
+                        .reply
+                        .send((500, json!({"ok": false, "error": format!("mkdir: {e}")})));
+                    return;
+                }
+                let mut ok_n = 0usize;
+                let mut errs: Vec<String> = Vec::new();
+                for item in self.items.iter().take(200) {
+                    let fname = item
+                        .path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("photo");
+                    let dest = out_dir.join(format!("{fname}_focalraw.jpg"));
+                    match decode_image_with_note(&item.path, self.raw_mode) {
+                        Ok(dec) => {
+                            let mut tmp_doc = Document::default();
+                            tmp_doc.layers.push(Layer::new("bg", dec.image.to_rgba8()));
+                            tmp_doc.base_size = tmp_doc.layers[0].image.dimensions();
+                            let (adj, _) = predict_user_style_lang(
+                                &self.username,
+                                &tmp_doc.layers[0].preview_image,
+                                self.lang == Lang::En,
+                            );
+                            tmp_doc.layers[0].adjustments = adj;
+                            tmp_doc.layers[0].bump_dirty();
+                            tmp_doc.invalidate_composite();
+                            if let Err(e) =
+                                export_document_with_quality(&mut tmp_doc, &dest, self.jpeg_quality)
+                            {
+                                errs.push(format!("{fname}: {e}"));
+                            } else {
+                                ok_n += 1;
+                            }
+                        }
+                        Err(e) => errs.push(format!("{fname}: {e}")),
+                    }
+                }
+                (
+                    200,
+                    json!({"ok": true, "exported": ok_n, "errors": errs, "out_dir": out_dir_s}),
                 )
             }
             "crop" => {
@@ -2298,6 +2546,74 @@ impl MiruPhotoApp {
                 }
             }
         });
+        ui.horizontal(|ui| {
+            if ui.button(self.lang.t("癖を書出", "Export Style")).clicked() {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .set_file_name(format!("{}_style.json", self.username))
+                    .save_file()
+                {
+                    self.status_msg = match export_profile_json(&self.username, &p) {
+                        Ok(n) => format!(
+                            "{} ({n})",
+                            self.lang.t("プロファイル書出完了", "Style exported")
+                        ),
+                        Err(e) => format!("Export error: {e}"),
+                    };
+                }
+            }
+            if ui.button(self.lang.t("癖を読込", "Import Style")).clicked() {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .pick_file()
+                {
+                    self.status_msg = match import_profile_json(&p, &self.username) {
+                        Ok(n) => format!(
+                            "{} ({n})",
+                            self.lang.t("プロファイル読込完了", "Style imported")
+                        ),
+                        Err(e) => format!("Import error: {e}"),
+                    };
+                }
+            }
+            if ui.button(self.lang.t("一括自動", "Batch Auto")).clicked() && !self.items.is_empty()
+            {
+                if let Some(out_dir) = rfd::FileDialog::new().pick_folder() {
+                    let mut ok_n = 0usize;
+                    for item in self.items.iter().take(200) {
+                        let fname = item
+                            .path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("photo");
+                        let dest = out_dir.join(format!("{fname}_focalraw.jpg"));
+                        if let Ok(dec) = decode_image_with_note(&item.path, self.raw_mode) {
+                            let mut tmp_doc = Document::default();
+                            tmp_doc.layers.push(Layer::new("bg", dec.image.to_rgba8()));
+                            tmp_doc.base_size = tmp_doc.layers[0].image.dimensions();
+                            let (adj, _) = predict_user_style_lang(
+                                &self.username,
+                                &tmp_doc.layers[0].preview_image,
+                                self.lang == Lang::En,
+                            );
+                            tmp_doc.layers[0].adjustments = adj;
+                            tmp_doc.layers[0].bump_dirty();
+                            tmp_doc.invalidate_composite();
+                            if export_document_with_quality(&mut tmp_doc, &dest, self.jpeg_quality)
+                                .is_ok()
+                            {
+                                ok_n += 1;
+                            }
+                        }
+                    }
+                    self.status_msg = format!(
+                        "{}: {ok_n} {}",
+                        self.lang.t("一括自動編集完了", "Batch auto-edit done"),
+                        self.lang.t("枚", "files")
+                    );
+                }
+            }
+        });
         let (st_total, st_feat, st_mode) = profile_summary(&self.username);
         let st_label = match (self.lang, st_mode) {
             (Lang::En, "tone_ft_v3") => {
@@ -2499,6 +2815,123 @@ impl MiruPhotoApp {
                 } else {
                     format!("自動切り出し完了 [{used}] ({dt:.0} ms / PNG書き出しで背景透過保存)")
                 };
+            }
+        }
+
+        ui.separator();
+        ui.label(
+            RichText::new(self.lang.t("AIマスク選択・不要物消去", "AI Select & Erase"))
+                .strong()
+                .color(TEXT),
+        );
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("seg_class_cb")
+                .selected_text(self.seg_class.label(en))
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    for c in SegClass::ALL {
+                        ui.selectable_value(&mut self.seg_class, c, c.label(en));
+                    }
+                });
+            if ui.button(self.lang.t("領域選択", "Select")).clicked() {
+                if let Some(l) = self.doc.active_layer_ref() {
+                    self.status_msg = match run_segformer_class(&l.image, self.seg_class) {
+                        Ok((mask, pct, ms)) => {
+                            self.doc.push_undo();
+                            if let Some(lm) = self.doc.active_layer_mut() {
+                                lm.set_mask(Some(mask));
+                            }
+                            self.doc.invalidate_composite();
+                            format!(
+                                "{}: {} ({pct:.1}%, {ms:.0} ms)",
+                                self.lang.t("領域選択完了", "Selected"),
+                                self.seg_class.label(en)
+                            )
+                        }
+                        Err(e) => format!("SegFormer error: {e}"),
+                    };
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.clip_prompt)
+                    .desired_width(125.0)
+                    .hint_text(self.lang.t("英語語句 (sky等)", "prompt (e.g. sky)")),
+            );
+            if ui.button(self.lang.t("文字選択", "Text Mask")).clicked() {
+                let prompt = self.clip_prompt.clone();
+                if let Some(l) = self.doc.active_layer_ref() {
+                    self.status_msg = match run_clipseg_text(&l.image, &prompt) {
+                        Ok((mask, pct, ms)) => {
+                            self.doc.push_undo();
+                            if let Some(lm) = self.doc.active_layer_mut() {
+                                lm.set_mask(Some(mask));
+                            }
+                            self.doc.invalidate_composite();
+                            format!(
+                                "{}: \"{prompt}\" ({pct:.1}%, {ms:.0} ms)",
+                                self.lang.t("文字選択完了", "Text mask")
+                            )
+                        }
+                        Err(e) => format!("CLIPSeg error: {e}"),
+                    };
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            let sam_on = self.active_tool == ActiveTool::SamSelect;
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(self.lang.t("クリック選択(SAM)", "Click Select (SAM)"))
+                            .color(if sam_on { BG_BASE } else { TEXT }),
+                    )
+                    .fill(if sam_on { ACCENT } else { BG_WIDGET }),
+                )
+                .clicked()
+            {
+                self.active_tool = if sam_on {
+                    ActiveTool::None
+                } else {
+                    ActiveTool::SamSelect
+                };
+            }
+            if ui.button(self.lang.t("点クリア", "Clear Pts")).clicked() {
+                self.sam_points.clear();
+            }
+        });
+        if ui
+            .button(
+                self.lang
+                    .t("マスク範囲をAI消去 (LaMa)", "AI Erase Mask Area (LaMa)"),
+            )
+            .clicked()
+        {
+            let msk = self.doc.active_layer_ref().and_then(|l| l.mask.clone());
+            if let (Some(l), Some(m)) = (self.doc.active_layer_ref(), msk) {
+                self.status_msg = match run_lama_inpaint(&l.image, &m) {
+                    Ok((cleaned, ms)) => {
+                        self.doc.push_undo();
+                        if let Some(lm) = self.doc.active_layer_mut() {
+                            lm.image = cleaned;
+                            lm.set_mask(None);
+                            lm.refresh_preview();
+                            lm.bump_dirty();
+                        }
+                        self.doc.invalidate_composite();
+                        format!(
+                            "{} ({ms:.0} ms)",
+                            self.lang.t("LaMa 不要物消去完了", "LaMa erase done")
+                        )
+                    }
+                    Err(e) => format!("LaMa error: {e}"),
+                };
+            } else {
+                self.status_msg = self
+                    .lang
+                    .t("先にマスクを作成してください", "Create a mask first")
+                    .into();
             }
         }
 
@@ -2878,6 +3311,32 @@ impl MiruPhotoApp {
                             self.healing_source = Some(pt);
                             self.status_msg =
                                 format!("修復コピー元を設定: ({:.0}, {:.0})", pt[0], pt[1]);
+                        }
+                        ActiveTool::SamSelect => {
+                            let is_bg = ui.input(|i| i.modifiers.shift);
+                            let (pw, ph) = self.doc.base_size;
+                            if pw > 0 && ph > 0 {
+                                let xn = (pt[0] / pw as f32).clamp(0.0, 1.0);
+                                let yn = (pt[1] / ph as f32).clamp(0.0, 1.0);
+                                self.sam_points.push((xn, yn, if is_bg { 0 } else { 1 }));
+                                let pts = self.sam_points.clone();
+                                if let Some(l) = self.doc.active_layer_ref() {
+                                    self.status_msg = match run_sam_click(&l.image, &pts) {
+                                        Ok((mask, iou, ms)) => {
+                                            self.doc.push_undo();
+                                            if let Some(lm) = self.doc.active_layer_mut() {
+                                                lm.set_mask(Some(mask));
+                                            }
+                                            self.doc.invalidate_composite();
+                                            format!(
+                                                "MobileSAM: IoU={iou:.3} ({ms:.0} ms, {} pts)",
+                                                pts.len()
+                                            )
+                                        }
+                                        Err(e) => format!("SAM error: {e}"),
+                                    };
+                                }
+                            }
                         }
                         _ => {}
                     }
