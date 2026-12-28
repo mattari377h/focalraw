@@ -19,6 +19,13 @@ Fast, local-first, **AI-native** desktop photo editor written in pure Rust (`efr
 - **Tools & Transform**: Offline Auto Subject Cutout, Crop (Free / `16:9` / `3:2` / `4:3` / `1:1`), Rotate, Flip, Resize (Lanczos3), Rect/Ellipse Selection (`mask`/`delete`/`fill`), Brush, Eraser, Healing Brush, Color Picker, CJK Text Layers
 - **RAW & Export**: Pure-Rust **`rawler 0.8.0`** (**738 cameras**, **29+ extensions**: `.CR3`, `.NEF`, `.ARW`, `.RAF`, `.ORF`, `.RW2`, `.PEF`, `.DNG`, `.SRW`, `.3FR`, `.IIQ`, etc.) with PPG Bayer & X-Trans demosaic, Fuji SuperCCD rotation, Bradford D65 color matrices, `catch_unwind` crash resilience, and highest-res embedded-JPEG fallback (incl. `.CR3` ISOBMFF & `.RAF`). JPEG quality slider (`60..=100`, default `95`), PNG/TIFF/WebP support, drag-and-drop open, persistent prefs (`~/.image_editor_data/miru_rs_prefs.json`, `0600`).
 
+## Personal Edit Style (`style_ai.rs`)
+- **Implemented in `v1.2.0` (`auto_edit`)**: Reads `~/.image_editor_data/user_profiles/<user>.json` (or `default.json`) `edit_history`, averages 6 editable parameters (`brightness`, `contrast`, `saturation`, `shadows`, `highlights`, `temperature`) as a starting point, and falls back to `compute_auto_levels` when no history exists.
+- **In Development / Roadmap (`Part 4–5`)**:
+  - Automatic edit-history recording (saving before-image features + final editable slider values on export / `"Learn This Edit"` with `0600` permissions)
+  - Image-conditioned per-user fine-tuning (pure-Rust Ridge regression over luminance/color features outputting **editable sliders**, never a black-box LUT)
+  - Optional neural subject cutout & object-removal fine-tuning integration (`FocalRAW`)
+
 ## Measured Performance (Linux x86_64, 16-core CPU, X11/OpenGL `glow`, Release)
 | Workload | Legacy Python (`1400px`) | `miru-photo-rs` (`1400px`) | Notes |
 | --- | ---: | ---: | --- |
