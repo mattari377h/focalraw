@@ -95,6 +95,7 @@ pub fn tone_curve_widget(
     channel: &mut CurveChannel,
     drag_idx: &mut Option<usize>,
     histogram: Option<&Histogram>,
+    en: bool,
 ) -> (bool, bool) {
     let mut changed = false;
     let mut started = false;
@@ -261,7 +262,14 @@ pub fn tone_curve_widget(
             }
         }
     });
-    if ui.button("カーブをリセット").clicked() {
+    if ui
+        .button(if en {
+            "Reset Curve"
+        } else {
+            "カーブをリセット"
+        })
+        .clicked()
+    {
         *curves.channel_mut(*channel) = vec![[0.0, 0.0], [255.0, 255.0]];
         changed = true;
     }

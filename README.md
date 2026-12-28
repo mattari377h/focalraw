@@ -2,7 +2,7 @@
 
 Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust (`eframe`/`egui` + `rayon` + `image` + `rawler` + `ab_glyph`).
 
-- Single **~27 MB native binary** (zero Python / Conda runtime needed)
+- Single **~55 MB native binary** with statically linked ONNX Runtime (`ort 2.0.0-rc.15`, telemetry disabled, zero Python / Conda runtime needed)
 - **Flat matte dark UI** (`#15171b` / `#1a1d22` / `#232730` / `#e8b84a` amber accent)
 - **Fused parallel pixel pipeline** with resolution-scaled blur/sharpness for preview == full-res export parity
 - **AI-Native Loopback Bridge** (`127.0.0.1` + `0600` bearer token) so humans and AI agents edit the exact same live canvas
@@ -20,15 +20,29 @@ Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust
 - **Tools & Transform**: Offline Auto Subject Cutout, Crop (Free / `16:9` / `3:2` / `4:3` / `1:1`), Rotate, Flip, Resize (Lanczos3), Rect/Ellipse Selection (`mask`/`delete`/`fill`), Brush, Eraser, Healing Brush, Color Picker, CJK Text Layers
 - **RAW & Export**: Pure-Rust **`rawler 0.8.0`** (**738 cameras**, **29+ extensions**: `.CR3`, `.NEF`, `.ARW`, `.RAF`, `.ORF`, `.RW2`, `.PEF`, `.DNG`, `.SRW`, `.3FR`, `.IIQ`, etc.) with PPG Bayer & X-Trans demosaic, Fuji SuperCCD rotation, Bradford D65 color matrices, `catch_unwind` crash resilience, and highest-res embedded-JPEG fallback (incl. `.CR3` ISOBMFF & `.RAF`). JPEG quality slider (`60..=100`, default `95`), PNG/TIFF/WebP support, drag-and-drop open, persistent prefs (`~/.image_editor_data/miru_rs_prefs.json`, `0600`).
 
-## Personal Edit Style (`style_ai.rs`)
-- **Automatic Learning & Image-Conditioned FT (`style_ai.rs` v2)**:
-  - **Auto-record on Export / `"この編集を学習"` / `learn_style` bridge action**: Saves a deterministic 24-dim luminance/color feature vector (16-bin histogram, mean/std luminance, mean RGB, saturation, dark/bright ratios) paired with 8 **editable** slider values (`exposure`, `brightness`, `contrast`, `saturation`, `shadows`, `highlights`, `temperature`, `tint`) atomically into `~/.image_editor_data/user_profiles/<user>.json` (`0700` dir / `0600` file, username sanitized against path traversal, capped at 200 entries).
+## Neural Subject Cutout (`neural_cutout.rs`, Pure Rust `ort`)
+- **Zero Python runtime**: Runs ONNX models directly inside `focalraw` (`ort 2.0.0-rc.15`, telemetry explicitly disabled, CPU threads capped `1..=8`, zero runtime network downloads).
+- **4 selectable engines** (Tools tab dropdown or Bridge `auto_cutout` `{"mode": "auto"|"birefnet_hq"|"focalraw_v4"|"fast_kmeans"}`):
+  1. `auto`: Picks `BiRefNet-lite HQ` → `FocalRAW v4` → `Fast K-Means` based on installed models.
+  2. `birefnet_hq`: `BiRefNet-lite` (`1024×1024`, ImageNet norm, auto sigmoid).
+  3. `focalraw_v4`: Custom refiner pipeline (`ISNet` + `MobileSAM` encoder + `focalraw_decoder_v4.onnx` + pure-Rust separable box-filter `fast_guided_filter`).
+  4. `fast_kmeans`: Zero-model border-color K-Means fallback (`~42–113 ms`).
+- **Portable model discovery**: `$FOCALRAW_MODELS_DIR` → `<exe_dir>/models/` → `~/.image_editor_data/models/`. Missing models automatically fall back to `fast_kmeans` without crashing (verified).
+- **Measured parity vs Python ORT (`n=4` test images: `camera_lens`, `bird_feathers`, `train_wires`, `portrait_hair`, Linux x86_64 CPU)**:
+  - `birefnet_hq` vs Python `BiRefNet-lite`: **Mean IoU `0.9990`, BF1(2px) `0.9986`**, `MAE 0.0004–0.0014` (`7.6–8.9 s` warm, `13.4 s` cold incl. session load).
+  - `focalraw_v4` vs Python `BiRefNet-lite`: `IoU 0.9027–0.9955`, `BF1 0.6884–0.9889` (`2.2–2.5 s` warm, `3.0 s` cold).
+  - `fast_kmeans` vs Python `BiRefNet-lite`: `IoU 0.0982–0.9069`, `BF1 0.0049–0.5057` (`42–113 ms`).
+- **Added Bridge read action**: `cutout_models` (reports installed model flags without modifying state).
+
+## Personal Edit Style (`style_ai.rs` v3)
+- **Scene-aware learning & tone curve FT (`style_ai.rs` v3)**:
+  - **Auto-record on Export / `"この編集を学習"` / `learn_style` bridge action**: Saves a deterministic **40-dim** feature vector (16-bin luminance histogram, 7 percentiles `p05..p95`, 3-zone spatial luminance, 7 color-band ratios, saturation/std/dark/bright), detected scene class (8 categories via `classify_scene`), 8 **editable** slider values, and rendered `after_pcts` atomically into `~/.image_editor_data/user_profiles/<user>.json` (`0700` dir / `0600` file, username sanitized against path traversal, capped at 200 entries).
   - **3-tier prediction (`auto_edit`)**:
-    1. **`>= 5` feature pairs**: Pure-Rust closed-form **Ridge regression** (`< 1 ms`, zero external ML runtime) predicting **editable sliders** (never a black-box LUT).
+    1. **`>= 5` feature pairs**: Scene-weighted Ridge regression (`< 1 ms`, zero external ML runtime) predicting **editable sliders** plus a monotonic 5-point editable `tone_curves.rgb` curve synthesized from target `p05..p95`.
     2. **`1–4` legacy/partial entries**: Simple history mean (backward compatible with legacy JSON profiles).
     3. **`0` entries**: `compute_auto_levels` fallback.
-  - **Bridge actions added**: `learn_style`, `style_status` (plus `style_learned` metadata on `export`).
-- **Roadmap (`Part 4–5`)**: Optional neural subject cutout & object-removal fine-tuning integration (`FocalRAW`).
+  - **Synthetic benchmark (`style_ai` unit test, not real human edit pairs)**: `p05..p95` MAE `auto_levels=0.1912 / mean=0.1491 → v3=0.0078`, `temp_MAE 14.0 → 0.0`.
+  - **Bridge actions**: `learn_style`, `style_status`, `auto_edit` (plus `style_learned` metadata on `export`).
 
 ## Measured Performance (Linux x86_64, 16-core CPU, X11/OpenGL `glow`, Release)
 | Workload | Legacy Python (`1400px`) | `FocalRAW` (`1400px`) | Notes |
@@ -63,12 +77,12 @@ cargo build --release
 ## AI-Native Control Bridge (`bridge.rs`)
 Binds strictly to `127.0.0.1` (random ephemeral port) and writes a `0600` bearer token file to `~/.image_editor_data/agent_bridge.json` (automatically removed on clean exit). Supports constant-time auth, 256 KB body cap, and strict action allowlist:
 
-`state`, `open`, `set_adjustments`, `preset`, `reset`, `auto_levels`, `auto_edit`, `learn_style`, `style_status`, `set_lang`, `wb`, `set_raw_mode`, `auto_cutout`, `crop`, `rotate`, `flip`, `resize`, `add_text`, `layer_*`, `undo`, `redo`, `compare`, `clipping`, `split`, `tab`, `zoom`, `screenshot`, `export`, `quit`.
+`state`, `open`, `set_adjustments`, `preset`, `reset`, `auto_levels`, `auto_edit`, `learn_style`, `style_status`, `set_lang`, `wb`, `set_raw_mode`, `auto_cutout`, `cutout_models`, `crop`, `rotate`, `flip`, `resize`, `add_text`, `layer_*`, `undo`, `redo`, `compare`, `clipping`, `split`, `tab`, `zoom`, `screenshot`, `export`, `quit`.
 
 ## Known Limitations
 - **RAW proprietary compression**: `rawler 0.8.0` supports 738+ cameras including Canon `.CR3`, Nikon Z6/Z7/Z8/Z9, Sony α7 IV/R V, Fujifilm X-T3–T5/X100VI compressed `.RAF`, OM-1, and Panasonic S5/GH6. Proprietary compressed variants not yet decoded (e.g. Nikon Z 8 `HE`/`HE*` 8-bit) automatically fall back to the full-resolution embedded camera JPEG (`8256×5504`) with an explicit status-bar notice.
 - **LGPL-2.1 notice**: `FocalRAW` source is MIT; the `rawler` dependency is licensed under LGPL-2.1.
-- **Auto subject cutout**: Fast offline K-Means border-color matting (`~50 ms`) excels on clean/product backgrounds; complex crowd/foliage scenes have softer edges than neural models (`rembg`).
+- **Auto subject cutout**: Requires optional ONNX model files (`birefnet_lite.onnx`, or `isnet-general-use.onnx` + `mobile_sam_encoder.onnx` + `focalraw_decoder_v4.onnx`) placed in `$FOCALRAW_MODELS_DIR`, `<exe_dir>/models/`, or `~/.image_editor_data/models/`. Without models, `auto_cutout` falls back to fast K-Means border-color matting (`~42–113 ms`), which excels on clean/product backgrounds but has softer edges on complex scenes. Native-resolution `fast_guided_filter` in `focalraw_v4` can use substantial RAM on very large (e.g. 90 MP) images.
 - **High-frequency `1:1` sharpening**: Preview uses a `1400 px` working buffer (`MAE 1.06–1.60` on dense pine needles vs full-res export).
 - **Display server**: Tested on Linux X11 + OpenGL (`glow`).
 

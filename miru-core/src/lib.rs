@@ -1,6 +1,7 @@
 pub mod cutout;
 pub mod export;
 pub mod model;
+pub mod neural_cutout;
 pub mod pipeline;
 pub mod presets;
 pub mod raw;

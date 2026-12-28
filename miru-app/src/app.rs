@@ -9,9 +9,9 @@ use egui::{
     TextureOptions, Vec2,
 };
 use image::RgbaImage;
-use miru_core::cutout::auto_cutout_subject;
 use miru_core::export::export_document_with_quality;
 use miru_core::model::{Adjustments, BlendMode, CurveChannel, Document, Layer, RawMode};
+use miru_core::neural_cutout::{discover_models, run_cutout, CutoutMode, ModelInventory};
 use miru_core::pipeline::{
     composite_document, composite_original, compute_auto_levels, compute_exact_wb,
     find_auto_wb_point, Histogram,
@@ -65,6 +65,8 @@ pub struct MiruPhotoApp {
     lang: Lang,
     doc: Document,
     raw_mode: RawMode,
+    cutout_mode: CutoutMode,
+    model_inventory: ModelInventory,
     show_original: bool,
     display_mask: bool,
     focus_mode: bool,
@@ -160,6 +162,8 @@ impl MiruPhotoApp {
             lang,
             doc: Document::default(),
             raw_mode: saved_raw,
+            cutout_mode: CutoutMode::Auto,
+            model_inventory: discover_models(),
             show_original: false,
             display_mask: false,
             focus_mode: false,
@@ -872,16 +876,42 @@ impl MiruPhotoApp {
             }
             "auto_cutout" => {
                 if let Some(l) = self.doc.active_layer_ref() {
-                    let mask = auto_cutout_subject(&l.image);
+                    let mode = req
+                        .payload
+                        .get("mode")
+                        .and_then(|v| v.as_str())
+                        .and_then(CutoutMode::from_api_str)
+                        .unwrap_or(self.cutout_mode);
+                    let (mask, used, ms) = run_cutout(&l.image, mode);
                     self.doc.push_undo();
                     if let Some(l) = self.doc.active_layer_mut() {
                         l.set_mask(Some(mask));
                     }
                     self.doc.invalidate_composite();
-                    (200, json!({"ok": true, "has_mask": true}))
+                    self.status_msg = format!(
+                        "{}: {used} ({ms:.0} ms)",
+                        self.lang.t("自動切り出し完了", "Cutout done")
+                    );
+                    (
+                        200,
+                        json!({"ok": true, "has_mask": true, "mode_requested": mode.api_str(), "mode_used": used, "elapsed_ms": ms}),
+                    )
                 } else {
                     (400, json!({"ok": false, "error": "no active layer"}))
                 }
+            }
+            "cutout_models" => {
+                self.model_inventory = discover_models();
+                let inv = &self.model_inventory;
+                (
+                    200,
+                    json!({
+                        "ok": true,
+                        "dir": inv.dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                        "birefnet_hq": inv.has_birefnet(),
+                        "focalraw_v4": inv.has_focalraw_v4(),
+                    }),
+                )
             }
             "crop" => {
                 let (x0, y0, x1, y1) = (
@@ -2374,8 +2404,12 @@ impl MiruPhotoApp {
     }
 
     fn ui_tone_curve_tab(&mut self, ui: &mut egui::Ui) {
+        let en = self.lang == Lang::En;
         let Some(l) = self.doc.active_layer_ref() else {
-            ui.label(RichText::new("画像を読み込んでください").color(TEXT_MUTED));
+            ui.label(
+                RichText::new(self.lang.t("画像を読み込んでください", "Open an image first"))
+                    .color(TEXT_MUTED),
+            );
             return;
         };
         let mut curves = l.adjustments.tone_curves.clone();
@@ -2385,6 +2419,7 @@ impl MiruPhotoApp {
             &mut self.curve_channel,
             &mut self.curve_drag_idx,
             self.histogram.as_ref(),
+            en,
         );
         if started {
             self.doc.push_undo();
@@ -2397,41 +2432,90 @@ impl MiruPhotoApp {
             self.doc.invalidate_composite();
         }
         ui.label(
-            RichText::new("左クリック/ドラッグで点追加・移動、右クリックで削除")
-                .color(TEXT_MUTED)
-                .small(),
+            RichText::new(self.lang.t(
+                "左クリック/ドラッグで点追加・移動、右クリックで削除",
+                "Click/drag to add or move points; right-click to remove",
+            ))
+            .color(TEXT_MUTED)
+            .small(),
         );
     }
 
     fn ui_tools_tab(&mut self, ui: &mut egui::Ui) {
-        if ui.button("対象物の自動切り出し（背景透過）").clicked() {
+        let en = self.lang == Lang::En;
+        ui.horizontal(|ui| {
+            ui.label(self.lang.t("切り抜きエンジン:", "Cutout:"));
+            egui::ComboBox::from_id_salt("cutout_mode_cb")
+                .selected_text(self.cutout_mode.label(en))
+                .width(190.0)
+                .show_ui(ui, |ui| {
+                    for m in CutoutMode::ALL {
+                        ui.selectable_value(&mut self.cutout_mode, m, m.label(en));
+                    }
+                });
+        });
+        let inv = &self.model_inventory;
+        let mdl_status = if inv.has_birefnet() && inv.has_focalraw_v4() {
+            self.lang.t(
+                "AIモデル: BiRefNet-lite + FocalRAW v4 検出済 (オフライン)",
+                "Models: BiRefNet-lite + FocalRAW v4 ready (offline)",
+            )
+        } else if inv.has_birefnet() {
+            self.lang.t(
+                "AIモデル: BiRefNet-lite 検出済 (オフライン)",
+                "Models: BiRefNet-lite ready (offline)",
+            )
+        } else if inv.has_focalraw_v4() {
+            self.lang.t(
+                "AIモデル: FocalRAW v4 検出済 (オフライン)",
+                "Models: FocalRAW v4 ready (offline)",
+            )
+        } else {
+            self.lang.t(
+                "AIモデル未配置 → 高速 K-Means 使用",
+                "No ONNX models -> Fast K-Means fallback",
+            )
+        };
+        ui.label(RichText::new(mdl_status).size(11.0).color(TEXT_MUTED));
+        if ui
+            .button(self.lang.t(
+                "対象物の自動切り出し（背景透過）",
+                "Auto Subject Cutout (Alpha)",
+            ))
+            .clicked()
+        {
             if let Some(l) = self.doc.active_layer_ref() {
-                let t0 = Instant::now();
-                let mask = auto_cutout_subject(&l.image);
-                let dt = t0.elapsed().as_secs_f32() * 1000.0;
+                let (mask, used, dt) = run_cutout(&l.image, self.cutout_mode);
                 self.doc.push_undo();
                 if let Some(l) = self.doc.active_layer_mut() {
                     l.set_mask(Some(mask));
                 }
                 self.doc.invalidate_composite();
-                self.status_msg = format!(
-                    "自動切り出し完了 ({:.1} ms / PNG書き出しで背景透過保存)",
-                    dt
-                );
+                self.status_msg = if en {
+                    format!("Cutout done [{used}] ({dt:.0} ms / export PNG for alpha)")
+                } else {
+                    format!("自動切り出し完了 [{used}] ({dt:.0} ms / PNG書き出しで背景透過保存)")
+                };
             }
         }
 
         ui.separator();
-        ui.label(RichText::new("変形・トリミング").strong().color(TEXT));
+        ui.label(
+            RichText::new(self.lang.t("変形・トリミング", "Transform & Crop"))
+                .strong()
+                .color(TEXT),
+        );
         ui.horizontal(|ui| {
             let crop_on = self.active_tool == ActiveTool::Crop;
             if ui
                 .add(
-                    egui::Button::new(RichText::new("トリミング").color(if crop_on {
-                        BG_BASE
-                    } else {
-                        TEXT
-                    }))
+                    egui::Button::new(
+                        RichText::new(self.lang.t("トリミング", "Crop")).color(if crop_on {
+                            BG_BASE
+                        } else {
+                            TEXT
+                        }),
+                    )
                     .fill(if crop_on { ACCENT } else { BG_WIDGET }),
                 )
                 .clicked()
@@ -2443,7 +2527,7 @@ impl MiruPhotoApp {
                 };
             }
             for (lbl, ar) in [
-                ("自由", None),
+                (self.lang.t("自由", "Free"), None),
                 ("16:9", Some(16.0 / 9.0)),
                 ("3:2", Some(1.5)),
                 ("4:3", Some(4.0 / 3.0)),
@@ -2466,10 +2550,10 @@ impl MiruPhotoApp {
             }
         });
         ui.horizontal(|ui| {
-            if ui.button("左90°").clicked() {
+            if ui.button(self.lang.t("左90°", "Rot -90°")).clicked() {
                 rotate_doc(&mut self.doc, -90);
             }
-            if ui.button("右90°").clicked() {
+            if ui.button(self.lang.t("右90°", "Rot +90°")).clicked() {
                 rotate_doc(&mut self.doc, 90);
             }
             if ui.button("180°").clicked() {
@@ -2477,10 +2561,10 @@ impl MiruPhotoApp {
             }
         });
         ui.horizontal(|ui| {
-            if ui.button("左右反転").clicked() {
+            if ui.button(self.lang.t("左右反転", "Flip H")).clicked() {
                 flip_doc(&mut self.doc, true);
             }
-            if ui.button("上下反転").clicked() {
+            if ui.button(self.lang.t("上下反転", "Flip V")).clicked() {
                 flip_doc(&mut self.doc, false);
             }
         });
@@ -2488,23 +2572,29 @@ impl MiruPhotoApp {
             ui.add(egui::DragValue::new(&mut self.resize_w).range(16..=16000));
             ui.label("×");
             ui.add(egui::DragValue::new(&mut self.resize_h).range(16..=16000));
-            if ui.button("リサイズ").clicked() {
+            if ui.button(self.lang.t("リサイズ", "Resize")).clicked() {
                 resize_doc(&mut self.doc, self.resize_w, self.resize_h);
             }
         });
 
         ui.separator();
-        ui.label(RichText::new("選択範囲").strong().color(TEXT));
+        ui.label(
+            RichText::new(self.lang.t("選択範囲", "Selection"))
+                .strong()
+                .color(TEXT),
+        );
         ui.horizontal(|ui| {
             let r_on = self.active_tool == ActiveTool::RectSelect;
             let e_on = self.active_tool == ActiveTool::EllipseSelect;
             if ui
                 .add(
-                    egui::Button::new(RichText::new("矩形").color(if r_on {
-                        BG_BASE
-                    } else {
-                        TEXT
-                    }))
+                    egui::Button::new(
+                        RichText::new(self.lang.t("矩形", "Rect")).color(if r_on {
+                            BG_BASE
+                        } else {
+                            TEXT
+                        }),
+                    )
                     .fill(if r_on { ACCENT } else { BG_WIDGET }),
                 )
                 .clicked()
@@ -2517,11 +2607,13 @@ impl MiruPhotoApp {
             }
             if ui
                 .add(
-                    egui::Button::new(RichText::new("楕円").color(if e_on {
-                        BG_BASE
-                    } else {
-                        TEXT
-                    }))
+                    egui::Button::new(
+                        RichText::new(self.lang.t("楕円", "Ellipse")).color(if e_on {
+                            BG_BASE
+                        } else {
+                            TEXT
+                        }),
+                    )
                     .fill(if e_on { ACCENT } else { BG_WIDGET }),
                 )
                 .clicked()
@@ -2533,30 +2625,33 @@ impl MiruPhotoApp {
                 };
             }
         });
+        let sel_mask = self.lang.t("マスク化（選択範囲を残す）", "Convert to Mask (Keep)");
+        let sel_del = self.lang.t("選択範囲を削除（透過）", "Delete Selection (Alpha)");
+        let sel_fill = self.lang.t("選択範囲を塗りつぶし", "Fill Selection");
         egui::ComboBox::from_id_salt("sel_action")
             .selected_text(match self.select_action {
-                "mask" => "マスク化（選択範囲を残す）",
-                "delete" => "選択範囲を削除（透過）",
-                _ => "選択範囲を塗りつぶし",
+                "mask" => sel_mask,
+                "delete" => sel_del,
+                _ => sel_fill,
             })
             .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut self.select_action,
-                    "mask",
-                    "マスク化（選択範囲を残す）",
-                );
-                ui.selectable_value(&mut self.select_action, "delete", "選択範囲を削除（透過）");
-                ui.selectable_value(&mut self.select_action, "fill", "選択範囲を塗りつぶし");
+                ui.selectable_value(&mut self.select_action, "mask", sel_mask);
+                ui.selectable_value(&mut self.select_action, "delete", sel_del);
+                ui.selectable_value(&mut self.select_action, "fill", sel_fill);
             });
 
         ui.separator();
-        ui.label(RichText::new("描画・修復・テキスト").strong().color(TEXT));
+        ui.label(
+            RichText::new(self.lang.t("描画・修復・テキスト", "Paint, Heal & Text"))
+                .strong()
+                .color(TEXT),
+        );
         ui.horizontal_wrapped(|ui| {
             for (t, label) in [
-                (ActiveTool::Brush, "ブラシ"),
-                (ActiveTool::Eraser, "消しゴム"),
-                (ActiveTool::Healing, "修復"),
-                (ActiveTool::ColorPicker, "色スポイト"),
+                (ActiveTool::Brush, self.lang.t("ブラシ", "Brush")),
+                (ActiveTool::Eraser, self.lang.t("消しゴム", "Eraser")),
+                (ActiveTool::Healing, self.lang.t("修復", "Heal")),
+                (ActiveTool::ColorPicker, self.lang.t("色スポイト", "Pick")),
             ] {
                 let on = self.active_tool == t;
                 if ui
@@ -2575,11 +2670,11 @@ impl MiruPhotoApp {
             }
         });
         ui.horizontal(|ui| {
-            ui.label("太さ");
+            ui.label(self.lang.t("太さ", "Size"));
             ui.add(egui::Slider::new(&mut self.brush_size, 2.0..=160.0));
         });
         ui.horizontal(|ui| {
-            ui.label("色");
+            ui.label(self.lang.t("色", "Color"));
             let mut rgb = [
                 self.brush_color[0] as f32 / 255.0,
                 self.brush_color[1] as f32 / 255.0,
@@ -2601,7 +2696,9 @@ impl MiruPhotoApp {
                     .range(12.0..=512.0)
                     .suffix(" px"),
             );
-            if ui.button("T テキストレイヤー追加").clicked()
+            if ui
+                .button(self.lang.t("T テキストレイヤー追加", "T Add Text Layer"))
+                .clicked()
                 && !self.doc.layers.is_empty()
                 && !self.text_input.trim().is_empty()
             {
@@ -2612,9 +2709,10 @@ impl MiruPhotoApp {
                     self.text_size,
                     self.brush_color,
                 );
+                let prefix = self.lang.t("テキスト", "Text");
                 self.doc.layers.insert(
                     0,
-                    Layer::new(format!("テキスト: {}", self.text_input.trim()), img),
+                    Layer::new(format!("{prefix}: {}", self.text_input.trim()), img),
                 );
                 self.doc.active_layer = 0;
                 self.doc.invalidate_composite();
