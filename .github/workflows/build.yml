@@ -22,7 +22,7 @@ jobs:
           - os: windows-latest
             artifact_name: focalraw-windows-x86_64
             bin_path: target/release/focalraw.exe
-          - os: macos-latest
+          - os: macos-15
             artifact_name: focalraw-macos-arm64
             bin_path: target/release/focalraw
 

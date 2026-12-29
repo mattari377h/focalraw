@@ -3,7 +3,7 @@
 Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust (`eframe`/`egui` + `rayon` + `image` + `rawler` + `ab_glyph` + `ort`).
 
 - Single native binary (**~55 MB Linux / ~42 MB Windows x86_64**, statically linked ONNX Runtime, telemetry disabled, zero Python / Conda runtime needed)
-- **Cross-platform (Linux, Windows 11 & macOS ARM64 CI)**: Automatic `HOME`/`USERPROFILE` handling, Linux Noto CJK / Windows Yu Gothic & Meiryo / macOS Hiragino Sans & PingFang fonts, GitHub Actions CI matrix builds (`ubuntu-latest`, `windows-latest`, `macos-latest` producing ad-hoc signed `FocalRAW.app`)
+- **Cross-platform (Linux, Windows 11 & macOS ARM64 CI)**: Automatic `HOME`/`USERPROFILE` handling, Linux Noto CJK / Windows Yu Gothic & Meiryo / macOS Hiragino Sans & PingFang fonts, GitHub Actions CI matrix builds (`ubuntu-latest`, `windows-latest`, `macos-15` producing ad-hoc signed `FocalRAW.app`)
 - **Flat matte dark UI** (`#15171b` / `#1a1d22` / `#232730` / `#e8b84a` amber accent)
 - **Fused parallel pixel pipeline** with resolution-scaled blur/sharpness for preview == full-res export parity
 - **AI-Native Loopback Bridge** (`127.0.0.1` + `0600` bearer token) so humans and AI agents edit the exact same live canvas
@@ -89,7 +89,7 @@ cargo build --release
 ```
 
 ### Prebuilt macOS (`FocalRAW-macos-arm64.app.zip`)
-The GitHub Actions `macos-latest` artifact bundles an ad-hoc signed `FocalRAW.app` (Apple Silicon `arm64`, macOS 11+). Because it is not Apple-notarized, clear the quarantine attribute once before launching:
+The GitHub Actions `macos-15` artifact bundles an ad-hoc signed `FocalRAW.app` (Apple Silicon `arm64`, macOS 11+). Because it is not Apple-notarized, clear the quarantine attribute once before launching:
 ```bash
 xattr -dr com.apple.quarantine FocalRAW.app
 open FocalRAW.app
