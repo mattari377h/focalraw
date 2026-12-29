@@ -1,4 +1,4 @@
-name: Build & Test (Linux & Windows)
+name: Build & Test (Linux, Windows & macOS)
 
 on:
   push:
@@ -22,6 +22,9 @@ jobs:
           - os: windows-latest
             artifact_name: focalraw-windows-x86_64
             bin_path: target/release/focalraw.exe
+          - os: macos-latest
+            artifact_name: focalraw-macos-arm64
+            bin_path: target/release/focalraw
 
     steps:
       - uses: actions/checkout@v4
@@ -51,11 +54,48 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp "${{ matrix.bin_path }}" dist/
-          cp README.md LICENSE dist/
-          if ls target/release/*onnxruntime* 1>/dev/null 2>&1; then
-            cp target/release/*onnxruntime* dist/
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            APP="dist/FocalRAW.app"
+            mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+            cp "${{ matrix.bin_path }}" "$APP/Contents/MacOS/focalraw"
+            chmod +x "$APP/Contents/MacOS/focalraw"
+            if ls target/release/*.dylib 1>/dev/null 2>&1; then
+              cp target/release/*.dylib "$APP/Contents/MacOS/"
+            fi
+            printf '%s\n' \
+              '<?xml version="1.0" encoding="UTF-8"?>' \
+              '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+              '<plist version="1.0">' \
+              '<dict>' \
+              '  <key>CFBundleName</key><string>FocalRAW</string>' \
+              '  <key>CFBundleDisplayName</key><string>FocalRAW</string>' \
+              '  <key>CFBundleIdentifier</key><string>io.github.mattari377h.focalraw</string>' \
+              '  <key>CFBundleExecutable</key><string>focalraw</string>' \
+              '  <key>CFBundlePackageType</key><string>APPL</string>' \
+              '  <key>CFBundleShortVersionString</key><string>1.2.0</string>' \
+              '  <key>CFBundleVersion</key><string>1.2.0</string>' \
+              '  <key>LSMinimumSystemVersion</key><string>11.0</string>' \
+              '  <key>NSHighResolutionCapable</key><true/>' \
+              '  <key>NSHumanReadableCopyright</key><string>MIT License</string>' \
+              '</dict>' \
+              '</plist>' > "$APP/Contents/Info.plist"
+            codesign --force --deep --sign - "$APP"
+            echo "=== macOS dylib check ==="
+            otool -L "$APP/Contents/MacOS/focalraw"
+            "$APP/Contents/MacOS/focalraw" --version
+            # Note: keep rpath clean for bundled dylibs
+            (cd dist && ditto -c -k --keepParent FocalRAW.app FocalRAW-macos-arm64.app.zip)
+            cp "${{ matrix.bin_path }}" dist/
+            if ls target/release/*.dylib 1>/dev/null 2>&1; then
+              cp target/release/*.dylib dist/
+            fi
+          else
+            cp "${{ matrix.bin_path }}" dist/
+            if ls target/release/*onnxruntime* 1>/dev/null 2>&1; then
+              cp target/release/*onnxruntime* dist/
+            fi
           fi
+          cp README.md LICENSE dist/
           ls -lh dist/
 
       - uses: actions/upload-artifact@v4

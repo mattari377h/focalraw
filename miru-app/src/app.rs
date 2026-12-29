@@ -12,8 +12,9 @@ use image::RgbaImage;
 use miru_core::export::export_document_with_quality;
 use miru_core::model::{Adjustments, BlendMode, CurveChannel, Document, Layer, RawMode};
 use miru_core::neural_cutout::{
-    discover_models, run_clipseg_text, run_cutout, run_lama_inpaint, run_sam_click,
-    run_segformer_class, CutoutMode, ModelInventory, SegClass,
+    clear_sam_mask_cache, decontaminate_edges, discover_models, refine_mask_guided,
+    run_clipseg_text, run_cutout, run_lama_inpaint, run_sam_click, run_segformer_class, CutoutMode,
+    ModelInventory, SegClass,
 };
 use miru_core::pipeline::{
     composite_document, composite_original, compute_auto_levels, compute_exact_wb,
@@ -76,6 +77,9 @@ pub struct MiruPhotoApp {
     seg_class: SegClass,
     clip_prompt: String,
     sam_points: Vec<(f32, f32, i32)>,
+    mask_shift: f32,
+    mask_softness: f32,
+    mask_clean_islands: bool,
     model_inventory: ModelInventory,
     show_original: bool,
     display_mask: bool,
@@ -176,6 +180,9 @@ impl MiruPhotoApp {
             seg_class: SegClass::Sky,
             clip_prompt: "sky".into(),
             sam_points: Vec::new(),
+            mask_shift: 0.0,
+            mask_softness: 1.0,
+            mask_clean_islands: true,
             model_inventory: discover_models(),
             show_original: false,
             display_mask: false,
@@ -300,6 +307,8 @@ impl MiruPhotoApp {
                 self.canvas_tex_rev = 0;
                 self.orig_tex = None;
                 self.active_preset = ColorPreset::Original;
+                self.sam_points.clear();
+                clear_sam_mask_cache();
                 self.decode_note = decoded.note.clone();
                 self.last_render_ms = dt;
                 let note_suffix = decoded
@@ -922,6 +931,7 @@ impl MiruPhotoApp {
                         "ok": true,
                         "dir": inv.dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
                         "birefnet_hq": inv.has_birefnet(),
+                        "isnet_fast": inv.has_isnet(),
                         "focalraw_v4": inv.has_focalraw_v4(),
                         "segformer": inv.has_segformer(),
                         "lama": inv.has_lama(),
@@ -1024,6 +1034,85 @@ impl MiruPhotoApp {
                     }
                 } else {
                     (400, json!({"ok": false, "error": "no active layer"}))
+                }
+            }
+            "sam_reset" => {
+                self.sam_points.clear();
+                clear_sam_mask_cache();
+                (200, json!({"ok": true}))
+            }
+            "refine_mask" => {
+                let shift = req
+                    .payload
+                    .get("shift")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(self.mask_shift as f64) as f32;
+                let softness = req
+                    .payload
+                    .get("softness")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(self.mask_softness as f64) as f32;
+                let radius = req
+                    .payload
+                    .get("radius")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(4) as usize;
+                let eps = req
+                    .payload
+                    .get("eps")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1.5e-3) as f32;
+                let clean = req
+                    .payload
+                    .get("clean_islands")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(self.mask_clean_islands);
+                let t0 = Instant::now();
+                let msk = self.doc.active_layer_ref().and_then(|l| l.mask.clone());
+                if let (Some(l), Some(m)) = (self.doc.active_layer_ref(), msk) {
+                    let refined =
+                        refine_mask_guided(&l.image, &m, radius, eps, shift, softness, clean);
+                    self.doc.push_undo();
+                    if let Some(lm) = self.doc.active_layer_mut() {
+                        lm.set_mask(Some(refined));
+                    }
+                    self.doc.invalidate_composite();
+                    let ms = t0.elapsed().as_secs_f32() * 1000.0;
+                    (
+                        200,
+                        json!({"ok": true, "elapsed_ms": ms, "shift": shift, "softness": softness, "clean_islands": clean}),
+                    )
+                } else {
+                    (
+                        400,
+                        json!({"ok": false, "error": "no active layer or mask"}),
+                    )
+                }
+            }
+            "decontaminate_edges" => {
+                let passes = req
+                    .payload
+                    .get("passes")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(3) as usize;
+                let t0 = Instant::now();
+                let msk = self.doc.active_layer_ref().and_then(|l| l.mask.clone());
+                if let (Some(l), Some(m)) = (self.doc.active_layer_ref(), msk) {
+                    let cleaned = decontaminate_edges(&l.image, &m, passes);
+                    self.doc.push_undo();
+                    if let Some(lm) = self.doc.active_layer_mut() {
+                        lm.image = cleaned;
+                        lm.refresh_preview();
+                        lm.bump_dirty();
+                    }
+                    self.doc.invalidate_composite();
+                    let ms = t0.elapsed().as_secs_f32() * 1000.0;
+                    (200, json!({"ok": true, "elapsed_ms": ms, "passes": passes}))
+                } else {
+                    (
+                        400,
+                        json!({"ok": false, "error": "no active layer or mask"}),
+                    )
                 }
             }
             "inpaint_mask" => {
@@ -2774,28 +2863,49 @@ impl MiruPhotoApp {
                 });
         });
         let inv = &self.model_inventory;
-        let mdl_status = if inv.has_birefnet() && inv.has_focalraw_v4() {
-            self.lang.t(
-                "AIモデル: BiRefNet-lite + FocalRAW v4 検出済 (オフライン)",
-                "Models: BiRefNet-lite + FocalRAW v4 ready (offline)",
-            )
-        } else if inv.has_birefnet() {
-            self.lang.t(
-                "AIモデル: BiRefNet-lite 検出済 (オフライン)",
-                "Models: BiRefNet-lite ready (offline)",
-            )
-        } else if inv.has_focalraw_v4() {
-            self.lang.t(
-                "AIモデル: FocalRAW v4 検出済 (オフライン)",
-                "Models: FocalRAW v4 ready (offline)",
+        let mut ready_names: Vec<&str> = Vec::new();
+        if inv.has_birefnet() {
+            ready_names.push("BiRefNet-lite");
+        }
+        if inv.has_isnet() {
+            ready_names.push("ISNet 1024");
+        }
+        if inv.has_focalraw_v4() {
+            ready_names.push("v4");
+        }
+        if inv.has_segformer() {
+            ready_names.push("SegFormer");
+        }
+        if inv.has_clipseg() {
+            ready_names.push("CLIPSeg");
+        }
+        if inv.has_sam_click() {
+            ready_names.push("MobileSAM");
+        }
+        if inv.has_lama() {
+            ready_names.push("LaMa");
+        }
+        let mdl_status = if ready_names.is_empty() {
+            self.lang
+                .t(
+                    "AIモデル未配置 → 高速 K-Means 使用",
+                    "No ONNX models -> Fast K-Means fallback",
+                )
+                .to_string()
+        } else if en {
+            format!(
+                "Models ({} ready): {}",
+                ready_names.len(),
+                ready_names.join(" / ")
             )
         } else {
-            self.lang.t(
-                "AIモデル未配置 → 高速 K-Means 使用",
-                "No ONNX models -> Fast K-Means fallback",
+            format!(
+                "検出済AI ({}): {}",
+                ready_names.len(),
+                ready_names.join(" / ")
             )
         };
-        ui.label(RichText::new(mdl_status).size(11.0).color(TEXT_MUTED));
+        ui.label(RichText::new(mdl_status).size(10.5).color(TEXT_MUTED));
         if ui
             .button(self.lang.t(
                 "対象物の自動切り出し（背景透過）",
@@ -2899,6 +3009,86 @@ impl MiruPhotoApp {
             }
             if ui.button(self.lang.t("点クリア", "Clear Pts")).clicked() {
                 self.sam_points.clear();
+                clear_sam_mask_cache();
+            }
+        });
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(self.lang.t("マスク境界補正 (Refine)", "Mask Edge Refine"))
+                .size(11.5)
+                .color(TEXT_MUTED),
+        );
+        ui.add(
+            egui::Slider::new(&mut self.mask_shift, -0.4..=0.4)
+                .text(self.lang.t("境界シフト", "Edge Shift"))
+                .fixed_decimals(2),
+        );
+        ui.add(
+            egui::Slider::new(&mut self.mask_softness, 0.4..=3.0)
+                .text(self.lang.t("ぼかし幅", "Softness"))
+                .fixed_decimals(2),
+        );
+        ui.checkbox(
+            &mut self.mask_clean_islands,
+            self.lang.t("孤立ノイズ除去", "Remove Small Islands"),
+        );
+        ui.horizontal(|ui| {
+            if ui
+                .button(self.lang.t("境界補正適用", "Refine Mask"))
+                .clicked()
+            {
+                let msk = self.doc.active_layer_ref().and_then(|l| l.mask.clone());
+                if let (Some(l), Some(m)) = (self.doc.active_layer_ref(), msk) {
+                    let t0 = Instant::now();
+                    let refined = refine_mask_guided(
+                        &l.image,
+                        &m,
+                        4,
+                        1.5e-3,
+                        self.mask_shift,
+                        self.mask_softness,
+                        self.mask_clean_islands,
+                    );
+                    self.doc.push_undo();
+                    if let Some(lm) = self.doc.active_layer_mut() {
+                        lm.set_mask(Some(refined));
+                    }
+                    self.doc.invalidate_composite();
+                    self.status_msg = format!(
+                        "{} ({:.0} ms)",
+                        self.lang.t("マスク境界補正完了", "Mask refined"),
+                        t0.elapsed().as_secs_f32() * 1000.0
+                    );
+                } else {
+                    self.status_msg = self
+                        .lang
+                        .t("先にマスクを作成してください", "Create a mask first")
+                        .into();
+                }
+            }
+            if ui.button(self.lang.t("色かぶり除去", "De-halo")).clicked() {
+                let msk = self.doc.active_layer_ref().and_then(|l| l.mask.clone());
+                if let (Some(l), Some(m)) = (self.doc.active_layer_ref(), msk) {
+                    let t0 = Instant::now();
+                    let cleaned = decontaminate_edges(&l.image, &m, 3);
+                    self.doc.push_undo();
+                    if let Some(lm) = self.doc.active_layer_mut() {
+                        lm.image = cleaned;
+                        lm.refresh_preview();
+                        lm.bump_dirty();
+                    }
+                    self.doc.invalidate_composite();
+                    self.status_msg = format!(
+                        "{} ({:.0} ms)",
+                        self.lang.t("エッジ色かぶり除去完了", "Edge de-halo done"),
+                        t0.elapsed().as_secs_f32() * 1000.0
+                    );
+                } else {
+                    self.status_msg = self
+                        .lang
+                        .t("先にマスクを作成してください", "Create a mask first")
+                        .into();
+                }
             }
         });
         if ui

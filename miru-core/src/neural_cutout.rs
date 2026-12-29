@@ -187,6 +187,10 @@ impl ModelInventory {
         self.birefnet.is_some()
     }
 
+    pub fn has_isnet(&self) -> bool {
+        self.isnet.is_some()
+    }
+
     pub fn has_focalraw_v4(&self) -> bool {
         self.isnet.is_some() && self.sam_encoder.is_some() && self.focalraw_v4.is_some()
     }
@@ -262,6 +266,7 @@ pub fn discover_models() -> ModelInventory {
 }
 
 type CachedSamEmb = (u64, u32, u32, Vec<f32>);
+type CachedSamLowRes = (u64, u32, u32, Vec<(f32, f32, i32)>, Vec<f32>);
 
 struct SessionCache {
     birefnet: Option<(PathBuf, Session)>,
@@ -273,6 +278,7 @@ struct SessionCache {
     lama: Option<(PathBuf, Session)>,
     clipseg: Option<(PathBuf, Session)>,
     sam_emb_cache: Option<CachedSamEmb>,
+    sam_lowres_cache: Option<CachedSamLowRes>,
 }
 
 fn cache() -> &'static Mutex<SessionCache> {
@@ -288,8 +294,15 @@ fn cache() -> &'static Mutex<SessionCache> {
             lama: None,
             clipseg: None,
             sam_emb_cache: None,
+            sam_lowres_cache: None,
         })
     })
+}
+
+/// Clear cached MobileSAM interactive mask state (call on Clear Pts / new image).
+pub fn clear_sam_mask_cache() {
+    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    guard.sam_lowres_cache = None;
 }
 
 fn ort_env() -> Result<&'static Environment, String> {
@@ -791,7 +804,10 @@ pub fn run_segformer_class(
         (lh, lw, prob)
     };
     let up = resize_plane_bilinear(&prob_small, lw, lh, ow as usize, oh as usize);
-    let mask = plane_to_gray_u8(&up, ow, oh);
+    let smooth = box_filter_f32(&up, ow as usize, oh as usize, 2);
+    let guided = fast_guided_filter(src, &smooth, 5, 1.5e-3);
+    let refined = remove_small_islands_f32(&guided, ow as usize, oh as usize, 48, &[]);
+    let mask = plane_to_gray_u8(&refined, ow, oh);
     let fg = mask.pixels().filter(|px| px[0] >= 128).count();
     let pct = fg as f32 * 100.0 / (ow.max(1) * oh.max(1)) as f32;
     Ok((mask, pct, t0.elapsed().as_secs_f32() * 1000.0))
@@ -881,6 +897,259 @@ pub fn run_lama_inpaint(
 /// Interactive click-prompt object selection via MobileSAM (`mobile_sam_encoder` + `mobile_sam_decoder`).
 /// `points`: normalized `(x_01, y_01, label)` where `label == 1` is foreground, `0` is background.
 /// Reuses cached encoder embedding on repeated clicks for the same image.
+/// Check if `prev` is a strict non-empty prefix of `cur` (safe interactive SAM mask reuse).
+fn is_strict_point_prefix(prev: &[(f32, f32, i32)], cur: &[(f32, f32, i32)]) -> bool {
+    if prev.is_empty() || cur.len() <= prev.len() {
+        return false;
+    }
+    prev.iter()
+        .zip(cur.iter())
+        .all(|(a, b)| (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5 && a.2 == b.2)
+}
+
+/// Remove tiny disconnected foreground islands via 4-connected BFS.
+/// - Components containing any positive click point (`label == 1`) are always preserved.
+/// - Components containing negative click points (`label == 0`) with no positive point are removed.
+/// - Otherwise, components smaller than `min_px` are zeroed out (both probability & alpha).
+pub fn remove_small_islands_f32(
+    prob: &[f32],
+    w: usize,
+    h: usize,
+    min_px: usize,
+    points: &[(f32, f32, i32)],
+) -> Vec<f32> {
+    let n = w * h;
+    if n == 0 || prob.len() < n {
+        return prob.to_vec();
+    }
+    let mut visited = vec![false; n];
+    let mut out = prob.to_vec();
+    let mut queue = Vec::new();
+    let mut comp = Vec::new();
+
+    // Map click points to pixel indices
+    let mut pos_idx = vec![false; n];
+    let mut neg_idx = vec![false; n];
+    for &(xn, yn, lbl) in points {
+        let px = (xn.clamp(0.0, 1.0) * (w.saturating_sub(1) as f32)).round() as usize;
+        let py = (yn.clamp(0.0, 1.0) * (h.saturating_sub(1) as f32)).round() as usize;
+        let idx = py.min(h - 1) * w + px.min(w - 1);
+        if lbl == 0 {
+            neg_idx[idx] = true;
+        } else {
+            pos_idx[idx] = true;
+        }
+    }
+
+    let has_pos_pts = points.iter().any(|p| p.2 != 0);
+    let mut best_comp_size = 0usize;
+    let mut comps_meta: Vec<(Vec<usize>, bool, bool)> = Vec::new();
+
+    for i in 0..n {
+        if visited[i] || prob[i] < 0.5 {
+            continue;
+        }
+        queue.clear();
+        comp.clear();
+        visited[i] = true;
+        queue.push(i);
+        let mut head = 0;
+        let mut has_pos = false;
+        let mut has_neg = false;
+        while head < queue.len() {
+            let u = queue[head];
+            head += 1;
+            comp.push(u);
+            if pos_idx[u] {
+                has_pos = true;
+            }
+            if neg_idx[u] {
+                has_neg = true;
+            }
+            let x = u % w;
+            let y = u / w;
+            if x > 0 {
+                let v = u - 1;
+                if !visited[v] && prob[v] >= 0.5 {
+                    visited[v] = true;
+                    queue.push(v);
+                }
+            }
+            if x + 1 < w {
+                let v = u + 1;
+                if !visited[v] && prob[v] >= 0.5 {
+                    visited[v] = true;
+                    queue.push(v);
+                }
+            }
+            if y > 0 {
+                let v = u - w;
+                if !visited[v] && prob[v] >= 0.5 {
+                    visited[v] = true;
+                    queue.push(v);
+                }
+            }
+            if y + 1 < h {
+                let v = u + w;
+                if !visited[v] && prob[v] >= 0.5 {
+                    visited[v] = true;
+                    queue.push(v);
+                }
+            }
+        }
+        if comp.len() > best_comp_size {
+            best_comp_size = comp.len();
+        }
+        comps_meta.push((comp.clone(), has_pos, has_neg));
+    }
+
+    for (pixels, has_pos, has_neg) in comps_meta {
+        let drop = if has_pos {
+            false
+        } else if has_pos_pts {
+            // Positive clicks were provided: drop components containing negative click or tiny disconnected specks
+            has_neg || pixels.len() < min_px.max(best_comp_size / 250)
+        } else {
+            has_neg || pixels.len() < min_px
+        };
+        if drop {
+            for idx in pixels {
+                out[idx] = 0.0;
+            }
+        }
+    }
+    out
+}
+
+fn smoothstep01(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Interactive mask refinement (edge-preserving Guided Filter + threshold shift + edge softness + island cleanup).
+/// - `shift`: `-0.4..=0.4` (positive expands mask, negative tightens mask).
+/// - `softness`: `0.5..=3.0` (smaller = crisper edge, larger = softer feather).
+pub fn refine_mask_guided(
+    src: &RgbaImage,
+    raw_mask: &GrayImage,
+    radius: usize,
+    eps: f32,
+    shift: f32,
+    softness: f32,
+    clean_islands: bool,
+) -> GrayImage {
+    let (ow, oh) = src.dimensions();
+    let (mw, mh) = raw_mask.dimensions();
+    if ow == 0 || oh == 0 {
+        return raw_mask.clone();
+    }
+    let prob: Vec<f32> = if mw == ow && mh == oh {
+        raw_mask.pixels().map(|p| p[0] as f32 / 255.0).collect()
+    } else {
+        let src_p: Vec<f32> = raw_mask.pixels().map(|p| p[0] as f32 / 255.0).collect();
+        resize_plane_bilinear(&src_p, mw as usize, mh as usize, ow as usize, oh as usize)
+    };
+    let smooth = box_filter_f32(&prob, ow as usize, oh as usize, 1);
+    let r = radius.clamp(1, 16);
+    let e = eps.clamp(1e-5, 0.05);
+    let guided = fast_guided_filter(src, &smooth, r, e);
+
+    let half = (0.12 * softness.clamp(0.3, 4.0)).clamp(0.03, 0.48);
+    let center = (0.5 - shift.clamp(-0.4, 0.4)).clamp(0.05, 0.95);
+    let lo = (center - half).clamp(0.0, 0.98);
+    let hi = (center + half).clamp(lo + 0.01, 1.0);
+    let inv = 1.0 / (hi - lo);
+
+    let mut adj: Vec<f32> = guided
+        .iter()
+        .map(|&p| smoothstep01((p - lo) * inv))
+        .collect();
+    if clean_islands {
+        let min_px = ((ow as usize * oh as usize) / 20_000).clamp(32, 400);
+        adj = remove_small_islands_f32(&adj, ow as usize, oh as usize, min_px, &[]);
+    }
+    plane_to_gray_u8(&adj, ow, oh)
+}
+
+/// Edge color decontamination (de-halo): pulls RGB from opaque foreground pixels (`alpha >= 245`)
+/// into semi-transparent boundary pixels (`8 < alpha < 245`) over `passes` iterations.
+/// Interior opaque pixels remain bit-exact.
+pub fn decontaminate_edges(src: &RgbaImage, mask: &GrayImage, passes: usize) -> RgbaImage {
+    let (ow, oh) = src.dimensions();
+    let (w, h) = (ow as usize, oh as usize);
+    if w == 0 || h == 0 || mask.dimensions() != (ow, oh) || passes == 0 {
+        return src.clone();
+    }
+    let n = w * h;
+    let mut col = vec![[0.0f32; 3]; n];
+    let mut valid = vec![false; n];
+    let mut alpha_u8 = vec![0u8; n];
+    for (i, (px, mp)) in src.pixels().zip(mask.pixels()).enumerate() {
+        alpha_u8[i] = mp[0];
+        col[i] = [px[0] as f32, px[1] as f32, px[2] as f32];
+        valid[i] = mp[0] >= 245;
+    }
+    let mut next_col = col.clone();
+    let mut next_valid = valid.clone();
+    for _ in 0..passes.clamp(1, 6) {
+        let mut changed = false;
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                if valid[i] || alpha_u8[i] <= 4 {
+                    continue;
+                }
+                let mut sr = 0.0f32;
+                let mut sg = 0.0f32;
+                let mut sb = 0.0f32;
+                let mut cnt = 0.0f32;
+                let y0 = y.saturating_sub(1);
+                let y1 = (y + 1).min(h - 1);
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(w - 1);
+                for ny in y0..=y1 {
+                    for nx in x0..=x1 {
+                        let ni = ny * w + nx;
+                        if valid[ni] {
+                            sr += col[ni][0];
+                            sg += col[ni][1];
+                            sb += col[ni][2];
+                            cnt += 1.0;
+                        }
+                    }
+                }
+                if cnt > 0.0 {
+                    next_col[i] = [sr / cnt, sg / cnt, sb / cnt];
+                    next_valid[i] = true;
+                    changed = true;
+                }
+            }
+        }
+        col.copy_from_slice(&next_col);
+        valid.copy_from_slice(&next_valid);
+        if !changed {
+            break;
+        }
+    }
+    let mut out = src.clone();
+    for (i, px) in out.pixels_mut().enumerate() {
+        let a = alpha_u8[i];
+        if a > 8 && a < 245 && valid[i] {
+            let blend = ((245.0 - a as f32) / 237.0).clamp(0.0, 1.0);
+            px[0] = (px[0] as f32 * (1.0 - blend) + col[i][0] * blend)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            px[1] = (px[1] as f32 * (1.0 - blend) + col[i][1] * blend)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            px[2] = (px[2] as f32 * (1.0 - blend) + col[i][2] * blend)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
 pub fn run_sam_click(
     src: &RgbaImage,
     points: &[(f32, f32, i32)],
@@ -899,7 +1168,32 @@ pub fn run_sam_click(
         .as_deref()
         .ok_or("mobile_sam_decoder.onnx not found")?;
     let (ow, oh) = src.dimensions();
+    let fp = img_fingerprint(src);
     let emb = get_or_compute_sam_emb(src, enc_p)?;
+
+    // Reuse cached 256x256 low-res mask logits ONLY when prev_points is a strict prefix on the same image
+    let prev_lowres: Option<Vec<f32>> = {
+        let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        match guard.sam_lowres_cache {
+            Some((cfp, cw, ch, ref prev_pts, ref lr))
+                if cfp == fp
+                    && cw == ow
+                    && ch == oh
+                    && lr.len() == 256 * 256
+                    && is_strict_point_prefix(prev_pts, points) =>
+            {
+                Some(lr.clone())
+            }
+            _ => None,
+        }
+    };
+    let has_prev = if prev_lowres.is_some() {
+        1.0f32
+    } else {
+        0.0f32
+    };
+    let mask_in_vec = prev_lowres.unwrap_or_else(|| vec![0.0f32; 256 * 256]);
+
     let scale = 1024.0 / ow.max(oh).max(1) as f32;
     let n = points.len() + 1;
     let mut coords = Vec::with_capacity(n * 2);
@@ -918,14 +1212,14 @@ pub fn run_sam_click(
     let t_pts =
         Tensor::from_array(([1usize, n, 2], coords)).map_err(|e| format!("sam pts: {e}"))?;
     let t_lbl = Tensor::from_array(([1usize, n], labels)).map_err(|e| format!("sam lbl: {e}"))?;
-    let t_msk_in = Tensor::from_array(([1usize, 1, 256, 256], vec![0.0f32; 256 * 256]))
+    let t_msk_in = Tensor::from_array(([1usize, 1, 256, 256], mask_in_vec))
         .map_err(|e| format!("sam msk_in: {e}"))?;
     let t_has =
-        Tensor::from_array(([1usize], vec![0.0f32])).map_err(|e| format!("sam has: {e}"))?;
+        Tensor::from_array(([1usize], vec![has_prev])).map_err(|e| format!("sam has: {e}"))?;
     let t_sz = Tensor::from_array(([2usize], vec![oh as f32, ow as f32]))
         .map_err(|e| format!("sam orig_sz: {e}"))?;
 
-    let (mask_vec, iou_pred): (Vec<f32>, f32) = {
+    let (mask_vec, iou_pred, lowres_out): (Vec<f32>, f32, Vec<f32>) = {
         let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
         let sess = ensure_slot(&mut guard.sam_dec, dec_p)?;
         let outs = sess
@@ -938,21 +1232,54 @@ pub fn run_sam_click(
                 "orig_im_size" => t_sz
             ])
             .map_err(|e| format!("sam dec run: {e}"))?;
-        let (_, m_slice) = outs["masks"]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| format!("sam dec masks: {e}"))?;
         let (_, i_slice) = outs["iou_predictions"]
             .try_extract_tensor::<f32>()
             .map_err(|e| format!("sam dec iou: {e}"))?;
-        let m = m_slice.iter().take((ow * oh) as usize).copied().collect();
-        let iou = i_slice.first().copied().unwrap_or(0.0);
-        (m, iou)
+        let mut best_k = 0usize;
+        let mut best_iou = f32::NEG_INFINITY;
+        for (k, &sc) in i_slice.iter().enumerate() {
+            if sc > best_iou {
+                best_iou = sc;
+                best_k = k;
+            }
+        }
+        let iou = if best_iou.is_finite() { best_iou } else { 0.0 };
+        let hw = (ow * oh) as usize;
+        let (_, m_slice) = outs["masks"]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("sam dec masks: {e}"))?;
+        let off = best_k * hw;
+        let m = if off + hw <= m_slice.len() {
+            m_slice[off..off + hw].to_vec()
+        } else {
+            m_slice.iter().take(hw).copied().collect()
+        };
+        let lr = outs
+            .get("low_res_masks")
+            .and_then(|v| v.try_extract_tensor::<f32>().ok())
+            .and_then(|(_, ls)| {
+                let lhw = 256 * 256;
+                let loff = best_k * lhw;
+                if loff + lhw <= ls.len() {
+                    Some(ls[loff..loff + lhw].to_vec())
+                } else if ls.len() >= lhw {
+                    Some(ls[..lhw].to_vec())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+        (m, iou, lr)
     };
-    let mut mask = GrayImage::new(ow, oh);
-    for (i, px) in mask.pixels_mut().enumerate() {
-        let v = mask_vec.get(i).copied().unwrap_or(-1.0);
-        *px = Luma([if v > 0.0 { 255 } else { 0 }]);
+    if lowres_out.len() == 256 * 256 {
+        let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        guard.sam_lowres_cache = Some((fp, ow, oh, points.to_vec(), lowres_out));
     }
+    let prob: Vec<f32> = mask_vec.iter().map(|&v| sigmoid(v)).collect();
+    let guided = fast_guided_filter(src, &prob, 4, 1e-3);
+    let min_px = ((ow as usize * oh as usize) / 15_000).clamp(48, 500);
+    let cleaned = remove_small_islands_f32(&guided, ow as usize, oh as usize, min_px, points);
+    let mask = plane_to_gray_u8(&cleaned, ow, oh);
     Ok((mask, iou_pred, t0.elapsed().as_secs_f32() * 1000.0))
 }
 
@@ -1114,7 +1441,15 @@ pub fn run_clipseg_text(src: &RgbaImage, prompt: &str) -> Result<(GrayImage, f32
         slice.iter().take(352 * 352).map(|&v| sigmoid(v)).collect()
     };
     let up = resize_plane_bilinear(&prob352, 352, 352, ow as usize, oh as usize);
-    let mask = plane_to_gray_u8(&up, ow, oh);
+    let smooth = box_filter_f32(&up, ow as usize, oh as usize, 2);
+    let guided = fast_guided_filter(src, &smooth, 6, 2e-3);
+    // Gentle smoothstep suppresses low-confidence background haze without eating feathered edges.
+    let tight: Vec<f32> = guided
+        .iter()
+        .map(|&p| smoothstep01((p - 0.18) / (0.82 - 0.18)))
+        .collect();
+    let cleaned = remove_small_islands_f32(&tight, ow as usize, oh as usize, 64, &[]);
+    let mask = plane_to_gray_u8(&cleaned, ow, oh);
     let fg = mask.pixels().filter(|px| px[0] >= 128).count();
     let pct = fg as f32 * 100.0 / (ow.max(1) * oh.max(1)) as f32;
     Ok((mask, pct, t0.elapsed().as_secs_f32() * 1000.0))
@@ -1262,5 +1597,75 @@ mod tests {
         assert_eq!(ids[..3], [49406, 2390, 49407]);
         assert_eq!(att[..3], [1, 1, 1]);
         assert_eq!(att[3..], [0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn sam_prefix_check_is_strict() {
+        let p1 = vec![(0.5, 0.5, 1)];
+        let p2 = vec![(0.5, 0.5, 1), (0.6, 0.4, 1)];
+        let other = vec![(0.2, 0.2, 1), (0.6, 0.4, 1)];
+        assert!(is_strict_point_prefix(&p1, &p2));
+        assert!(!is_strict_point_prefix(&p2, &p2));
+        assert!(!is_strict_point_prefix(&[], &p1));
+        assert!(!is_strict_point_prefix(&p1, &other));
+    }
+
+    #[test]
+    fn remove_small_islands_preserves_positive_click_and_drops_noise_and_neg() {
+        let (w, h) = (20usize, 20usize);
+        let mut prob = vec![0.0f32; w * h];
+        // Tiny component at (1,1) with positive click
+        prob[w + 1] = 1.0;
+        // Small noise speck at (10,1) with no click
+        prob[w + 10] = 1.0;
+        // Large component covering (12..18, 12..18) with negative click at (14,14)
+        for y in 12..18 {
+            for x in 12..18 {
+                prob[y * w + x] = 1.0;
+            }
+        }
+        let pts = vec![(1.0 / 19.0, 1.0 / 19.0, 1), (14.0 / 19.0, 14.0 / 19.0, 0)];
+        let out = remove_small_islands_f32(&prob, w, h, 8, &pts);
+        assert!(out[w + 1] > 0.9, "positive click island must remain");
+        assert!(out[w + 10] < 0.1, "unclicked noise island must drop");
+        assert!(out[14 * w + 14] < 0.1, "negative click island must drop");
+    }
+
+    #[test]
+    fn decontaminate_edges_preserves_opaque_interior() {
+        let mut src = RgbaImage::from_pixel(16, 16, Rgba([20, 220, 20, 255])); // green bg
+        let mut mask = GrayImage::from_pixel(16, 16, Luma([0]));
+        for y in 5..11 {
+            for x in 5..11 {
+                src.put_pixel(x, y, Rgba([220, 40, 40, 255])); // red fg
+                mask.put_pixel(x, y, Luma([255]));
+            }
+        }
+        // Semi-transparent edge pixel polluted with green bg
+        src.put_pixel(4, 7, Rgba([20, 220, 20, 255]));
+        mask.put_pixel(4, 7, Luma([100]));
+        let out = decontaminate_edges(&src, &mask, 2);
+        assert_eq!(out.get_pixel(7, 7), &Rgba([220, 40, 40, 255]));
+        assert!(out.get_pixel(4, 7)[0] > out.get_pixel(4, 7)[1]);
+    }
+
+    #[test]
+    fn refine_mask_guided_shift_expands_and_tightens() {
+        let img = RgbaImage::from_fn(32, 32, |x, _| {
+            if x >= 16 {
+                Rgba([240, 240, 240, 255])
+            } else {
+                Rgba([20, 20, 20, 255])
+            }
+        });
+        let raw = GrayImage::from_fn(32, 32, |x, _| {
+            let t = (x as f32 / 31.0 * 255.0).round() as u8;
+            Luma([t])
+        });
+        let tight = refine_mask_guided(&img, &raw, 2, 1e-2, -0.25, 1.0, false);
+        let expand = refine_mask_guided(&img, &raw, 2, 1e-2, 0.25, 1.0, false);
+        let fg_tight = tight.pixels().filter(|p| p[0] >= 128).count();
+        let fg_expand = expand.pixels().filter(|p| p[0] >= 128).count();
+        assert!(fg_expand > fg_tight);
     }
 }

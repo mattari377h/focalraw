@@ -3,7 +3,7 @@
 Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust (`eframe`/`egui` + `rayon` + `image` + `rawler` + `ab_glyph` + `ort`).
 
 - Single native binary (**~55 MB Linux / ~42 MB Windows x86_64**, statically linked ONNX Runtime, telemetry disabled, zero Python / Conda runtime needed)
-- **Cross-platform (Linux & Windows 11 tested)**: Automatic `HOME`/`USERPROFILE` handling, Linux Noto CJK & Windows Yu Gothic/Meiryo fonts, GitHub Actions CI matrix builds (`ubuntu-latest` & `windows-latest`)
+- **Cross-platform (Linux, Windows 11 & macOS ARM64 CI)**: Automatic `HOME`/`USERPROFILE` handling, Linux Noto CJK / Windows Yu Gothic & Meiryo / macOS Hiragino Sans & PingFang fonts, GitHub Actions CI matrix builds (`ubuntu-latest`, `windows-latest`, `macos-latest` producing ad-hoc signed `FocalRAW.app`)
 - **Flat matte dark UI** (`#15171b` / `#1a1d22` / `#232730` / `#e8b84a` amber accent)
 - **Fused parallel pixel pipeline** with resolution-scaled blur/sharpness for preview == full-res export parity
 - **AI-Native Loopback Bridge** (`127.0.0.1` + `0600` bearer token) so humans and AI agents edit the exact same live canvas
@@ -38,7 +38,7 @@ Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust
   - `birefnet_hq` vs Python `BiRefNet-lite`: **Mean IoU `0.9990`, BF1(2px) `0.9986`**, `MAE 0.0004–0.0014` (`11.95–14.96 s` warm; Bridge `EXEC_TIMEOUT=60s`).
   - `focalraw_v4` vs Python `BiRefNet-lite`: `IoU 0.9027–0.9955`, `BF1 0.6884–0.9889` (`3.89–4.98 s` warm).
   - `fast_kmeans` vs Python `BiRefNet-lite`: `IoU 0.0982–0.9069`, `BF1 0.0049–0.5057` (`42–113 ms`).
-- **Added Bridge actions**: `cutout_models` (reports all 6 AI model flags), `select_class` (`SegFormer-B2` ADE20K classes: `sky`/`person`/`tree`/`building`/`road`/`grass`/`mountain`/`car`/`water`), `select_text` (`CLIPSeg` open-vocabulary English prompt with pure-Rust BPE tokenizer), `sam_click` (`MobileSAM` interactive click points with cached encoder embeddings), `inpaint_mask` (`LaMa` object removal), `export_style`, `import_style`, `batch_auto_edit`.
+- **Added Bridge actions**: `cutout_models` (reports all 7 AI model flags incl. `isnet_fast`), `select_class` (`SegFormer-B2` ADE20K classes with Guided Filter edge snapping + small-island cleanup), `select_text` (`CLIPSeg` open-vocabulary English prompt with pure-Rust BPE tokenizer, Guided Filter + gentle smoothstep anti-halo + island cleanup), `sam_click` (`MobileSAM` interactive click points with strict-prefix `low_res_masks` reuse, `argmax(iou_predictions)`, Guided Filter & positive-point-preserving island cleanup), `sam_reset`, `refine_mask` (interactive edge shift, softness, Guided Filter & island cleanup), `decontaminate_edges` (edge color de-halo leaving opaque interior bit-exact), `inpaint_mask` (`LaMa` object removal), `export_style`, `import_style`, `batch_auto_edit`.
 - **Verified offline AI suite (Linux x86_64 CPU, `n=1` smoke test per scene)**:
   - `SegFormer-B2`: `sky` (`64.3%`, `1.18 s` cold), `grass` (`40.6%`, `785 ms`).
   - `CLIPSeg`: `"bird"` (`18.9%`, `1.28 s`).
@@ -86,6 +86,13 @@ Preview-vs-Export parity verified across 18 real-photo cases (`DSC_7100.JPG` PNG
 cargo test --release
 cargo build --release
 ./launch.sh --user default /path/to/photos/
+```
+
+### Prebuilt macOS (`FocalRAW-macos-arm64.app.zip`)
+The GitHub Actions `macos-latest` artifact bundles an ad-hoc signed `FocalRAW.app` (Apple Silicon `arm64`, macOS 11+). Because it is not Apple-notarized, clear the quarantine attribute once before launching:
+```bash
+xattr -dr com.apple.quarantine FocalRAW.app
+open FocalRAW.app
 ```
 
 ## AI-Native Control Bridge (`bridge.rs`)
