@@ -3,13 +3,51 @@
 Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust (`eframe`/`egui` + `rayon` + `image` + `rawler` + `ab_glyph` + `ort`).
 
 - Single native binary (**~55 MB Linux / ~42 MB Windows x86_64**, statically linked ONNX Runtime, telemetry disabled, zero Python / Conda runtime needed)
-- **Cross-platform (Linux, Windows 11 & macOS ARM64 CI)**: Automatic `HOME`/`USERPROFILE` handling, Linux Noto CJK / Windows Yu Gothic & Meiryo / macOS Hiragino Sans & PingFang fonts, GitHub Actions CI matrix builds (`ubuntu-latest`, `windows-latest`, `macos-15` producing ad-hoc signed `FocalRAW.app`)
+- **Supported OS / 対応OS**: Linux (`x86_64`), Windows 11 (`x86_64`), macOS (`arm64` / `x86_64` CI — see table below)
 - **Flat matte dark UI** (`#15171b` / `#1a1d22` / `#232730` / `#e8b84a` amber accent)
 - **Fused parallel pixel pipeline** with resolution-scaled blur/sharpness for preview == full-res export parity
 - **AI-Native Loopback Bridge** (`127.0.0.1` + `0600` bearer token) so humans and AI agents edit the exact same live canvas
 - **Bilingual UI (`JA / EN`)**: Instant top-bar language toggle, `--lang ja|en` CLI flag, persistent preference, and `set_lang` bridge action for Japanese & English users
 
 ![FocalRAW Split-Wipe Before/After on 90.5MP CC0 Mt. Fuji](docs/hero_split_fuji.png)
+
+## Supported OS / 対応OS
+Prebuilt binaries are organized per OS & architecture under **GitHub Releases** (tagged `v*` builds) and **GitHub Actions → `Build & Test (Linux, Windows & macOS)` → Artifacts** (30-day retention).
+
+| OS | Architecture | Artifact Name | CI Build | Real-Device Verification | CJK Font |
+| --- | --- | --- | --- | --- | --- |
+| **Linux** (X11 / OpenGL `glow`) | `x86_64` | `focalraw-linux-x86_64` | `ubuntu-latest` passing | Verified (full AI suite, 90.5 MP RAW/JPEG) | Noto CJK |
+| **Windows** 11 (OpenGL `glow`) | `x86_64` | `focalraw-windows-x86_64` | `windows-latest` passing | Verified (Build `26300`, `42 MB`) | Yu Gothic / Meiryo |
+| **macOS** 11+ (Apple Silicon) | `arm64` | `focalraw-macos-arm64` (`FocalRAW-macos-arm64.app.zip`) | `macos-15` (workflow ready; GitHub hosted runner capacity timeout on `2026-12-29`) | Untested on physical Mac | Hiragino Sans / PingFang |
+| **macOS** 11+ (Intel) | `x86_64` | `focalraw-macos-x86_64` (`FocalRAW-macos-x86_64.app.zip`) | `macos-15-intel` (workflow ready; GitHub hosted runner capacity timeout on `2026-12-29`) | Untested on physical Mac | Hiragino Sans / PingFang |
+
+> **Note**: Windows & Linux builds are ready to download and run. macOS bundles are ad-hoc signed (`codesign --sign -`, **not** Apple-notarized) and require clearing the quarantine attribute once (see below).
+
+## Download & Run (by OS) / OS別 導入手順
+
+### Linux (`x86_64`)
+- Download `focalraw-linux-x86_64` from Actions Artifacts, or build locally:
+  ```bash
+  sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libwayland-dev
+  cargo test --release
+  cargo build --release
+  ./launch.sh --user default /path/to/photos/
+  ```
+- Verified on Linux X11 + OpenGL (`glow`).
+
+### Windows (`x86_64`)
+- Download `focalraw-windows-x86_64` from Actions Artifacts and extract `focalraw.exe` (keep any accompanying `onnxruntime*.dll` in the same folder).
+- Launch `focalraw.exe` directly (uses `%USERPROFILE%\.image_editor_data\` for prefs/profiles/models and native `Yu Gothic` / `Meiryo` UI fonts).
+- Verified on Windows 11 Build `26300` (`42 MB`, `9.6 ms` render, loopback Bridge OK, `fast_kmeans` cutout `40.0 ms` when ONNX models are absent).
+
+### macOS (`arm64` Apple Silicon / `x86_64` Intel)
+- Download `focalraw-macos-arm64` (`FocalRAW-macos-arm64.app.zip`) for Apple Silicon or `focalraw-macos-x86_64` (`FocalRAW-macos-x86_64.app.zip`) for Intel from Actions Artifacts (requires macOS 11+).
+- Because the app is ad-hoc signed and not Apple-notarized, clear quarantine once before opening:
+  ```bash
+  xattr -dr com.apple.quarantine FocalRAW.app
+  open FocalRAW.app
+  ```
+- Optional source build: `cargo build --release --bin focalraw`.
 
 ## Features
 - **Adjustments (12 sliders + direct numeric input + double-click reset)**: Exposure (EV), Brightness, Contrast, Saturation, Shadows, Highlights, Temperature (K), Tint, Sharpness, Blur, Vignette, Grayscale
@@ -46,7 +84,6 @@ Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust
   - `LaMa`: `15.9 s` cold, unmasked corner `MAE=0.000` (bit-exact seam preservation).
   - `Style I/O`: export/import `5` entries round-trip verified; `Batch Auto-Edit`: `5` images exported with `0` errors.
   - `fast_guided_filter`: automatically downsamples images exceeding `2400×1600` (~3.8 MP) to bound peak RAM on 90 MP photos.
-- **Verified Windows 11 Build (`desktop1`, Build `26300`)**: `focalraw.exe` (`42 MB`) launched cleanly with native Japanese UI (`Yu Gothic`), `9.6 ms` render, loopback Bridge verified, `fast_kmeans` cutout `40.0 ms` (models absent fallback).
 
 ## Personal Edit Style (`style_ai.rs` v3)
 - **Scene-aware learning & tone curve FT (`style_ai.rs` v3)**:
@@ -81,31 +118,24 @@ Preview-vs-Export parity verified across 18 real-photo cases (`DSC_7100.JPG` PNG
 | `[` / `]` | Decrease / Increase brush size |
 | Double-click label | Reset individual slider |
 
-## Build & Run
+## Build from Source (All OSes)
 ```bash
 cargo test --release
 cargo build --release
 ./launch.sh --user default /path/to/photos/
 ```
 
-### Prebuilt macOS (`FocalRAW-macos-arm64.app.zip`)
-The GitHub Actions `macos-15` artifact bundles an ad-hoc signed `FocalRAW.app` (Apple Silicon `arm64`, macOS 11+). Because it is not Apple-notarized, clear the quarantine attribute once before launching:
-```bash
-xattr -dr com.apple.quarantine FocalRAW.app
-open FocalRAW.app
-```
-
 ## AI-Native Control Bridge (`bridge.rs`)
 Binds strictly to `127.0.0.1` (random ephemeral port) and writes a `0600` bearer token file to `~/.image_editor_data/agent_bridge.json` (automatically removed on clean exit). Supports constant-time auth, 256 KB body cap, and strict action allowlist:
 
-`state`, `open`, `set_adjustments`, `preset`, `reset`, `auto_levels`, `auto_edit`, `learn_style`, `style_status`, `export_style`, `import_style`, `batch_auto_edit`, `set_lang`, `wb`, `set_raw_mode`, `auto_cutout`, `cutout_models`, `select_class`, `select_text`, `sam_click`, `inpaint_mask`, `crop`, `rotate`, `flip`, `resize`, `add_text`, `layer_*`, `undo`, `redo`, `compare`, `clipping`, `split`, `tab`, `zoom`, `screenshot`, `export`, `quit`.
+`state`, `open`, `set_adjustments`, `preset`, `reset`, `auto_levels`, `auto_edit`, `learn_style`, `style_status`, `export_style`, `import_style`, `batch_auto_edit`, `set_lang`, `wb`, `set_raw_mode`, `auto_cutout`, `cutout_models`, `select_class`, `select_text`, `sam_click`, `sam_reset`, `refine_mask`, `decontaminate_edges`, `inpaint_mask`, `crop`, `rotate`, `flip`, `resize`, `add_text`, `layer_*`, `undo`, `redo`, `compare`, `clipping`, `split`, `tab`, `zoom`, `screenshot`, `export`, `quit`.
 
 ## Known Limitations
 - **RAW proprietary compression**: `rawler 0.8.0` supports 738+ cameras including Canon `.CR3`, Nikon Z6/Z7/Z8/Z9, Sony α7 IV/R V, Fujifilm X-T3–T5/X100VI compressed `.RAF`, OM-1, and Panasonic S5/GH6. Proprietary compressed variants not yet decoded (e.g. Nikon Z 8 `HE`/`HE*` 8-bit) automatically fall back to the full-resolution embedded camera JPEG (`8256×5504`) with an explicit status-bar notice.
 - **LGPL-2.1 notice**: `FocalRAW` source is MIT; the `rawler` dependency is licensed under LGPL-2.1.
 - **Auto subject cutout**: Requires optional ONNX model files (`birefnet_lite.onnx`, or `isnet-general-use.onnx` + `mobile_sam_encoder.onnx` + `focalraw_decoder_v4.onnx`) placed in `$FOCALRAW_MODELS_DIR`, `<exe_dir>/models/`, or `~/.image_editor_data/models/`. Without models, `auto_cutout` falls back to fast K-Means border-color matting (`~42–113 ms`), which excels on clean/product backgrounds but has softer edges on complex scenes. Native-resolution `fast_guided_filter` in `focalraw_v4` can use substantial RAM on very large (e.g. 90 MP) images.
 - **High-frequency `1:1` sharpening**: Preview uses a `1400 px` working buffer (`MAE 1.06–1.60` on dense pine needles vs full-res export).
-- **Display server / OS**: Tested on Linux X11 + OpenGL (`glow`) and Windows 11 (Build `26300`, OpenGL `glow`).
+- **Display server / OS**: Real-device GUI verified on Linux X11 + OpenGL (`glow`) and Windows 11 (Build `26300`, OpenGL `glow`). Physical macOS GUI launch is untested (see Supported OS table above).
 
 ## License
 [MIT](LICENSE)
