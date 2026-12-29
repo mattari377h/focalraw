@@ -18,7 +18,7 @@ Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust
 | --- | --- | --- | --- | --- | --- |
 | **Windows** 11 (OpenGL `glow`) | `x86_64` | `FocalRAW-v1.2.0-windows-x86_64.zip` | **Available** (`v1.2.0` pre-release) | Verified (Build `26300`, `42 MB`) | Yu Gothic / Meiryo |
 | **Linux** (X11 / OpenGL `glow`) | `x86_64` | `FocalRAW-v1.2.0-linux-x86_64.tar.gz` | **Available** (`v1.2.0` pre-release) | Verified (full AI suite, 90.5 MP RAW/JPEG) | Noto CJK |
-| **macOS** 13.4+ (Apple Silicon) | `arm64` | `FocalRAW-v1.2.0-macos-arm64.zip` | Fixing `ort-sys` `clang_rt.osx` link (Codemagic `mac_mini_m2`) | Untested on physical Mac | Hiragino Sans / PingFang |
+| **macOS** 13.4+ (Apple Silicon) | `arm64` | `FocalRAW-v1.2.0-macos-arm64.zip` | **Available** (`v1.2.0` pre-release; Codemagic `mac_mini_m2` verified `53ac90c`) | Untested on physical Mac GUI (`otool -L` / `--version` OK) | Hiragino Sans / PingFang |
 | **macOS** 13.4+ (Intel) | `x86_64` | `FocalRAW-v1.2.0-macos-x86_64.zip` | Pending CI (GitHub runner capacity `2026-12-29`) | Untested on physical Mac | Hiragino Sans / PingFang |
 
 > **Note**: Each Release file is a **single-layer** archive ready to unpack and run (zero double-zip). Linux `.tar.gz` preserves executable permissions and includes `FocalRAW.desktop`. macOS `.app` bundles will be ad-hoc signed (`codesign --sign -`, **not** Apple-notarized).
@@ -44,9 +44,8 @@ Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust
    ```
 
 ### macOS (`arm64` Apple Silicon / `x86_64` Intel)
-- *Prebuilt `.zip` will be attached to Releases once GitHub macOS runner capacity clears.*
-1. Download `FocalRAW-v1.2.0-macos-arm64.zip` (Apple Silicon) or `FocalRAW-v1.2.0-macos-x86_64.zip` (Intel) and unzip to get `FocalRAW.app` directly.
-2. Clear quarantine once (ad-hoc signed, not Apple-notarized), then open:
+- **Apple Silicon (`arm64`)**: Download `FocalRAW-v1.2.0-macos-arm64.zip` (~15.8 MB, single-layer `FocalRAW.app`) from [**Releases**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.0). *(Intel `x86_64` build is still pending GitHub runner capacity.)*
+- Clear quarantine once (ad-hoc signed, not Apple-notarized), then open:
    ```bash
    xattr -dr com.apple.quarantine FocalRAW.app
    open FocalRAW.app
