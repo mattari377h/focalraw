@@ -25,6 +25,11 @@ jobs:
           - os: macos-15
             artifact_name: focalraw-macos-arm64
             bin_path: target/release/focalraw
+            app_zip: FocalRAW-macos-arm64.app.zip
+          - os: macos-15-intel
+            artifact_name: focalraw-macos-x86_64
+            bin_path: target/release/focalraw
+            app_zip: FocalRAW-macos-x86_64.app.zip
 
     steps:
       - uses: actions/checkout@v4
@@ -84,7 +89,7 @@ jobs:
             otool -L "$APP/Contents/MacOS/focalraw"
             "$APP/Contents/MacOS/focalraw" --version
             # Note: keep rpath clean for bundled dylibs
-            (cd dist && ditto -c -k --keepParent FocalRAW.app FocalRAW-macos-arm64.app.zip)
+            (cd dist && ditto -c -k --keepParent FocalRAW.app "${{ matrix.app_zip }}")
             cp "${{ matrix.bin_path }}" dist/
             if ls target/release/*.dylib 1>/dev/null 2>&1; then
               cp target/release/*.dylib dist/
