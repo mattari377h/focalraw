@@ -1,0 +1,74 @@
+workflows:
+  focalraw-macos-arm64:
+    name: FocalRAW macOS ARM64 (Apple Silicon)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    cache:
+      cache_paths:
+        - ~/.cargo/registry
+        - ~/.cargo/git
+        - target
+    scripts:
+      - name: Verify / Install Rust stable & clippy
+        script: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install stable --component clippy
+          rustup default stable
+          rustc --version
+          cargo --version
+      - name: Test (miru-core)
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo test --release --lib
+      - name: Clippy
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo clippy --all-targets -- -D warnings
+      - name: Build release binary
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo build --release --bin focalraw
+      - name: Bundle FocalRAW.app, ad-hoc sign, verify & pack single-layer zip
+        script: |
+          set -euo pipefail
+          VER="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          APP="dist/FocalRAW.app"
+          rm -rf dist out
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" out
+          cp target/release/focalraw "$APP/Contents/MacOS/focalraw"
+          chmod +x "$APP/Contents/MacOS/focalraw"
+          if ls target/release/*.dylib 1>/dev/null 2>&1; then
+            cp target/release/*.dylib "$APP/Contents/MacOS/"
+          fi
+          printf '%s\n' \
+            '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+            '<plist version="1.0">' \
+            '<dict>' \
+            '  <key>CFBundleName</key><string>FocalRAW</string>' \
+            '  <key>CFBundleDisplayName</key><string>FocalRAW</string>' \
+            '  <key>CFBundleIdentifier</key><string>io.github.mattari377h.focalraw</string>' \
+            '  <key>CFBundleExecutable</key><string>focalraw</string>' \
+            '  <key>CFBundlePackageType</key><string>APPL</string>' \
+            "  <key>CFBundleShortVersionString</key><string>${VER}</string>" \
+            "  <key>CFBundleVersion</key><string>${VER}</string>" \
+            '  <key>LSMinimumSystemVersion</key><string>11.0</string>' \
+            '  <key>NSHighResolutionCapable</key><true/>' \
+            '  <key>NSHumanReadableCopyright</key><string>MIT License</string>' \
+            '</dict>' \
+            '</plist>' > "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
+          echo "=== macOS dylib check ==="
+          otool -L "$APP/Contents/MacOS/focalraw"
+          "$APP/Contents/MacOS/focalraw" --version
+          ZIP="FocalRAW-v${VER}-macos-arm64.zip"
+          (cd dist && ditto -c -k --keepParent FocalRAW.app "../out/${ZIP}")
+          (cd out && shasum -a 256 "${ZIP}" > SHA256SUMS-macos-arm64.txt)
+          ls -lh out/
+          cat out/SHA256SUMS-macos-arm64.txt
+    artifacts:
+      - out/FocalRAW-*-macos-arm64.zip
+      - out/SHA256SUMS-macos-arm64.txt
