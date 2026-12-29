@@ -12,42 +12,46 @@ Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust
 ![FocalRAW Split-Wipe Before/After on 90.5MP CC0 Mt. Fuji](docs/hero_split_fuji.png)
 
 ## Supported OS / 対応OS
-Prebuilt binaries are organized per OS & architecture under **GitHub Releases** (tagged `v*` builds) and **GitHub Actions → `Build & Test (Linux, Windows & macOS)` → Artifacts** (30-day retention).
+**One-click downloads (no GitHub login required)**: [**GitHub Releases (`v1.2.0`)**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.0)
 
-| OS | Architecture | Artifact Name | CI Build | Real-Device Verification | CJK Font |
+| OS | Architecture | Release File | Status | Real-Device Verification | CJK Font |
 | --- | --- | --- | --- | --- | --- |
-| **Linux** (X11 / OpenGL `glow`) | `x86_64` | `focalraw-linux-x86_64` | `ubuntu-latest` passing | Verified (full AI suite, 90.5 MP RAW/JPEG) | Noto CJK |
-| **Windows** 11 (OpenGL `glow`) | `x86_64` | `focalraw-windows-x86_64` | `windows-latest` passing | Verified (Build `26300`, `42 MB`) | Yu Gothic / Meiryo |
-| **macOS** 11+ (Apple Silicon) | `arm64` | `focalraw-macos-arm64` (`FocalRAW-macos-arm64.app.zip`) | `macos-15` (workflow ready; GitHub hosted runner capacity timeout on `2026-12-29`) | Untested on physical Mac | Hiragino Sans / PingFang |
-| **macOS** 11+ (Intel) | `x86_64` | `focalraw-macos-x86_64` (`FocalRAW-macos-x86_64.app.zip`) | `macos-15-intel` (workflow ready; GitHub hosted runner capacity timeout on `2026-12-29`) | Untested on physical Mac | Hiragino Sans / PingFang |
+| **Windows** 11 (OpenGL `glow`) | `x86_64` | `FocalRAW-v1.2.0-windows-x86_64.zip` | **Available** (`v1.2.0` pre-release) | Verified (Build `26300`, `42 MB`) | Yu Gothic / Meiryo |
+| **Linux** (X11 / OpenGL `glow`) | `x86_64` | `FocalRAW-v1.2.0-linux-x86_64.tar.gz` | **Available** (`v1.2.0` pre-release) | Verified (full AI suite, 90.5 MP RAW/JPEG) | Noto CJK |
+| **macOS** 11+ (Apple Silicon) | `arm64` | `FocalRAW-v1.2.0-macos-arm64.zip` | Pending CI (GitHub runner capacity `2026-12-29`) | Untested on physical Mac | Hiragino Sans / PingFang |
+| **macOS** 11+ (Intel) | `x86_64` | `FocalRAW-v1.2.0-macos-x86_64.zip` | Pending CI (GitHub runner capacity `2026-12-29`) | Untested on physical Mac | Hiragino Sans / PingFang |
 
-> **Note**: Windows & Linux builds are ready to download and run. macOS bundles are ad-hoc signed (`codesign --sign -`, **not** Apple-notarized) and require clearing the quarantine attribute once (see below).
+> **Note**: Each Release file is a **single-layer** archive ready to unpack and run (zero double-zip). Linux `.tar.gz` preserves executable permissions and includes `FocalRAW.desktop`. macOS `.app` bundles will be ad-hoc signed (`codesign --sign -`, **not** Apple-notarized).
 
 ## Download & Run (by OS) / OS別 導入手順
 
-### Linux (`x86_64`)
-- Download `focalraw-linux-x86_64` from Actions Artifacts, or build locally:
-  ```bash
-  sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libwayland-dev
-  cargo test --release
-  cargo build --release
-  ./launch.sh --user default /path/to/photos/
-  ```
-- Verified on Linux X11 + OpenGL (`glow`).
-
 ### Windows (`x86_64`)
-- Download `focalraw-windows-x86_64` from Actions Artifacts and extract `focalraw.exe` (keep any accompanying `onnxruntime*.dll` in the same folder).
-- Launch `focalraw.exe` directly (uses `%USERPROFILE%\.image_editor_data\` for prefs/profiles/models and native `Yu Gothic` / `Meiryo` UI fonts).
-- Verified on Windows 11 Build `26300` (`42 MB`, `9.6 ms` render, loopback Bridge OK, `fast_kmeans` cutout `40.0 ms` when ONNX models are absent).
+1. Download `FocalRAW-v1.2.0-windows-x86_64.zip` from [**Releases**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.0).
+2. Extract the folder and double-click **`focalraw.exe`** (keep any bundled `*.dll` files in the same folder).
+3. Config/profiles/models live in `%USERPROFILE%\.image_editor_data\`; UI uses `Yu Gothic` / `Meiryo` automatically.
+
+### Linux (`x86_64`)
+1. Download `FocalRAW-v1.2.0-linux-x86_64.tar.gz` from [**Releases**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.0).
+2. Extract and run (executable bit is already preserved; `FocalRAW.desktop` is included):
+   ```bash
+   tar -xzf FocalRAW-v1.2.0-linux-x86_64.tar.gz
+   ./FocalRAW-v1.2.0-linux-x86_64/focalraw
+   ```
+3. Optional source build:
+   ```bash
+   sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libwayland-dev
+   cargo test --release && cargo build --release
+   ```
 
 ### macOS (`arm64` Apple Silicon / `x86_64` Intel)
-- Download `focalraw-macos-arm64` (`FocalRAW-macos-arm64.app.zip`) for Apple Silicon or `focalraw-macos-x86_64` (`FocalRAW-macos-x86_64.app.zip`) for Intel from Actions Artifacts (requires macOS 11+).
-- Because the app is ad-hoc signed and not Apple-notarized, clear quarantine once before opening:
-  ```bash
-  xattr -dr com.apple.quarantine FocalRAW.app
-  open FocalRAW.app
-  ```
-- Optional source build: `cargo build --release --bin focalraw`.
+- *Prebuilt `.zip` will be attached to Releases once GitHub macOS runner capacity clears.*
+1. Download `FocalRAW-v1.2.0-macos-arm64.zip` (Apple Silicon) or `FocalRAW-v1.2.0-macos-x86_64.zip` (Intel) and unzip to get `FocalRAW.app` directly.
+2. Clear quarantine once (ad-hoc signed, not Apple-notarized), then open:
+   ```bash
+   xattr -dr com.apple.quarantine FocalRAW.app
+   open FocalRAW.app
+   ```
+3. Optional source build: `cargo build --release --bin focalraw`.
 
 ## Features
 - **Adjustments (12 sliders + direct numeric input + double-click reset)**: Exposure (EV), Brightness, Contrast, Saturation, Shadows, Highlights, Temperature (K), Tint, Sharpness, Blur, Vignette, Grayscale

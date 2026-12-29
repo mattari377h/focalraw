@@ -88,22 +88,54 @@ jobs:
             echo "=== macOS dylib check ==="
             otool -L "$APP/Contents/MacOS/focalraw"
             "$APP/Contents/MacOS/focalraw" --version
-            # Note: keep rpath clean for bundled dylibs
+            # Single-layer zip containing FocalRAW.app directly (no double zip)
             (cd dist && ditto -c -k --keepParent FocalRAW.app "${{ matrix.app_zip }}")
-            cp "${{ matrix.bin_path }}" dist/
-            if ls target/release/*.dylib 1>/dev/null 2>&1; then
-              cp target/release/*.dylib dist/
+            mv "dist/${{ matrix.app_zip }}" "${{ matrix.app_zip }}"
+            cp README.md LICENSE dist/
+          elif [ "${{ runner.os }}" = "Linux" ]; then
+            cp "${{ matrix.bin_path }}" dist/focalraw
+            chmod +x dist/focalraw
+            if ls target/release/*onnxruntime* 1>/dev/null 2>&1; then
+              cp target/release/*onnxruntime* dist/
             fi
+            cp packaging/miru-photo-rs.desktop dist/FocalRAW.desktop
+            cp README.md LICENSE dist/
           else
             cp "${{ matrix.bin_path }}" dist/
             if ls target/release/*onnxruntime* 1>/dev/null 2>&1; then
               cp target/release/*onnxruntime* dist/
             fi
+            cp README.md LICENSE dist/
           fi
-          cp README.md LICENSE dist/
           ls -lh dist/
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload macOS single-layer app zip
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.app_zip }}
+          retention-days: 30
+
+      - name: Pack Linux tar.gz (preserves +x)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p pkg/FocalRAW-linux-x86_64
+          cp -a dist/. pkg/FocalRAW-linux-x86_64/
+          tar -C pkg -czf FocalRAW-linux-x86_64.tar.gz FocalRAW-linux-x86_64
+          tar -tzvf FocalRAW-linux-x86_64.tar.gz
+
+      - name: Upload Linux tar.gz
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: FocalRAW-linux-x86_64.tar.gz
+          retention-days: 30
+
+      - name: Upload Windows folder artifact
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}
           path: dist/
@@ -121,16 +153,29 @@ jobs:
         with:
           path: release-assets
           merge-multiple: false
-      - name: Zip per-OS artifacts
+      - name: Assemble clean single-layer per-OS assets
         run: |
+          TAG="${GITHUB_REF_NAME}"
           OUT="$PWD/out"
           mkdir -p "$OUT"
-          for d in release-assets/*; do
-            name="$(basename "$d")"
-            (cd "$d" && zip -r "$OUT/${name}.zip" .)
-          done
+          if [ -d release-assets/focalraw-windows-x86_64 ]; then
+            (cd release-assets/focalraw-windows-x86_64 && zip -r "$OUT/FocalRAW-${TAG}-windows-x86_64.zip" .)
+          fi
+          if [ -f release-assets/focalraw-linux-x86_64/FocalRAW-linux-x86_64.tar.gz ]; then
+            cp release-assets/focalraw-linux-x86_64/FocalRAW-linux-x86_64.tar.gz "$OUT/FocalRAW-${TAG}-linux-x86_64.tar.gz"
+          fi
+          if [ -f release-assets/focalraw-macos-arm64/FocalRAW-macos-arm64.app.zip ]; then
+            cp release-assets/focalraw-macos-arm64/FocalRAW-macos-arm64.app.zip "$OUT/FocalRAW-${TAG}-macos-arm64.zip"
+          fi
+          if [ -f release-assets/focalraw-macos-x86_64/FocalRAW-macos-x86_64.app.zip ]; then
+            cp release-assets/focalraw-macos-x86_64/FocalRAW-macos-x86_64.app.zip "$OUT/FocalRAW-${TAG}-macos-x86_64.zip"
+          fi
+          (cd "$OUT" && sha256sum FocalRAW-* > SHA256SUMS.txt)
           ls -lh "$OUT/"
+          cat "$OUT/SHA256SUMS.txt"
       - uses: softprops/action-gh-release@v2
         with:
-          files: out/*.zip
+          files: |
+            out/FocalRAW-*
+            out/SHA256SUMS.txt
           generate_release_notes: true
