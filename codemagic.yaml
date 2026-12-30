@@ -78,13 +78,13 @@ workflows:
       - out/SHA256SUMS-macos-arm64.txt
 
   focalraw-macos-x86_64:
-    name: FocalRAW macOS Intel (x86_64 + ORT 1.23.2)
+    name: FocalRAW macOS Intel 12+ (x86_64 + ORT 1.19.2)
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
       vars:
-        MACOSX_DEPLOYMENT_TARGET: "13.4"
-        ORT_VER: "1.23.2"
+        MACOSX_DEPLOYMENT_TARGET: "12.0"
+        ORT_VER: "1.19.2"
     cache:
       cache_paths:
         - ~/.cargo/registry
@@ -102,7 +102,7 @@ workflows:
           rustup target add x86_64-apple-darwin
           rustc --version
           cargo --version
-      - name: Fetch official Microsoft ONNX Runtime osx-x86_64 (1.23.2, API 23 >= 17)
+      - name: Fetch official Microsoft ONNX Runtime osx-x86_64 (1.19.2, API 19 >= 17, minos 11.0)
         script: |
           set -euo pipefail
           curl -fL -o /tmp/ort-x64.tgz "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime-osx-x86_64-${ORT_VER}.tgz"
@@ -112,11 +112,12 @@ workflows:
           ls -lh /tmp/ort-x64/lib/
           lipo -info /tmp/ort-x64/lib/libonnxruntime.dylib
           otool -D /tmp/ort-x64/lib/libonnxruntime.dylib
-      - name: Build release binary (x86_64-apple-darwin, dynamic ORT 1.23.2)
+          otool -l /tmp/ort-x64/lib/libonnxruntime.dylib | grep -A3 LC_BUILD_VERSION || true
+      - name: Build release binary (x86_64-apple-darwin, dynamic ORT 1.19.2, macOS 12.0+)
         script: |
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
-          export MACOSX_DEPLOYMENT_TARGET=13.4
+          export MACOSX_DEPLOYMENT_TARGET=12.0
           export ORT_LIB_PATH=/tmp/ort-x64/lib
           export ORT_PREFER_DYNAMIC_LINK=1
           cargo build --release --target x86_64-apple-darwin --bin focalraw
@@ -156,7 +157,7 @@ workflows:
             '  <key>CFBundlePackageType</key><string>APPL</string>' \
             "  <key>CFBundleShortVersionString</key><string>${VER}</string>" \
             "  <key>CFBundleVersion</key><string>${VER}</string>" \
-            '  <key>LSMinimumSystemVersion</key><string>13.4</string>' \
+            '  <key>LSMinimumSystemVersion</key><string>12.0</string>' \
             '  <key>NSHighResolutionCapable</key><true/>' \
             '  <key>NSHumanReadableCopyright</key><string>MIT License</string>' \
             '</dict>' \
@@ -166,6 +167,27 @@ workflows:
           echo "=== AFTER rpath patch ==="
           lipo -info "$APP/Contents/MacOS/focalraw"
           lipo -info "$APP/Contents/MacOS/$ORT_BASE"
+          echo "=== Mach-O minos check (must be <= 12.0) ==="
+          otool -l "$APP/Contents/MacOS/focalraw" | grep -A3 LC_BUILD_VERSION || true
+          otool -l "$APP/Contents/MacOS/$ORT_BASE" | grep -A3 LC_BUILD_VERSION || true
+          python3 - "$APP/Contents/MacOS/focalraw" "$APP/Contents/MacOS/$ORT_BASE" <<'PY'
+          import struct, sys
+          for p in sys.argv[1:]:
+              d = open(p, "rb").read(8192)
+              ncmds, = struct.unpack_from("<I", d, 16)
+              off = 32
+              ok = False
+              for _ in range(ncmds):
+                  cmd, sz = struct.unpack_from("<II", d, off)
+                  if cmd == 0x32:
+                      _, minos, _, _ = struct.unpack_from("<IIII", d, off+8)
+                      maj, mn = (minos>>16), (minos>>8)&255
+                      print(f"{p}: minos={maj}.{mn}")
+                      assert (maj, mn) <= (12, 0), f"minos {maj}.{mn} > 12.0"
+                      ok = True
+                  off += sz
+              assert ok, f"no LC_BUILD_VERSION in {p}"
+          PY
           otool -L "$APP/Contents/MacOS/focalraw"
           if /usr/bin/pgrep oahd >/dev/null 2>&1 || [ -f /Library/Apple/usr/share/rosetta/rosetta ]; then
             echo "=== Rosetta 2 --version smoke test ==="
