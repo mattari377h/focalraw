@@ -75,6 +75,7 @@ Live GUI recording (`ISNet 1024` / `De-halo` / `CLIPSeg` text select / `SegForme
 ## Features
 
 - **Fast RAW & Photo Editing**: Pure-Rust `rawler 0.8.0` (**738 cameras**, `.CR3`, `.NEF`, `.ARW`, `.RAF`, `.ORF`, `.RW2`, `.PEF`, `.DNG`, etc.), 12 adjustments, 1-click presets, 5-channel tone curve, WB eyedropper + loupe, Split-Wipe (`S`), layers & 6 blend modes, crop/rotate/flip/resize, brush/eraser/healing/text.
+- **Fast Non-Destructive Culling / Selection (`C`)**: Pick (`P`/`↑`), Reject (`X`/`↓`/`Del`), and Unrated (`U`/`Bksp`) with zero file moves or copies. Virtual folders (`1`–`9`, `0600` UTF-8 path-list export), progressive `<=64 KB` EXIF header scan (`DateTimeOriginal` + `OffsetTimeOriginal` UTC normalization, sort by Name / Old→New / New→Old, start-date filter), `96 MiB` fast-RAW read guard, 2-thread priority prefetch cache with shared failed-path guard, and atomic `0600` catalog (`culling_catalog.json` + `.bak` + corrupt-file overwrite lock).
 - **Offline AI Cutout & Editing (`ort`, zero Python)**:
   - **5 cutout modes**: `Auto`, `BiRefNet-lite HQ`, `ISNet 1024 (Fast HQ)`, `FocalRAW v4`, `Fast K-Means` (zero-model fallback).
   - **Selection & Cleanup**: `SegFormer-B2` class select, `CLIPSeg` text select, `MobileSAM` multi-click select (with strict-prefix `low_res_masks` reuse & positive-point-preserving island cleanup), Guided Filter edge refine, RGB edge de-halo, `LaMa` object removal.
@@ -96,6 +97,10 @@ Live GUI recording (`ISNet 1024` / `De-halo` / `CLIPSeg` text select / `SegForme
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / Paste adjustments |
 | `F` / `R` | Focus mode / Reset active layer |
 | `0` / `1` / `[` / `]` | Zoom Fit / 100% / Brush size |
+| `C` | Toggle Culling / Selection mode |
+| `P` / `↑`, `X` / `↓` / `Del`, `U` / `Bksp` | *(Cull)* Pick / Reject / Unrated |
+| `←` / `→`, `A` / `D`, `Space` | *(Cull)* Previous / Next photo |
+| `N` / `Z` / `1`–`9` / `Enter` / `Esc` | *(Cull)* Auto-advance / 100% zoom / Virtual folder toggle / Edit photo / Exit |
 
 <details>
 <summary><strong>Technical Details / 詳細ベンチマーク・Bridge・制限事項</strong></summary>

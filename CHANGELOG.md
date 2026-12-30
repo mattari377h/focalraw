@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (`main`)
+### Added & Hardened
+- **Fast Non-Destructive Culling / Selection Mode (`C`)**:
+  - Pick (`P`/`↑`), Reject (`X`/`↓`/`Del`), Unrated (`U`/`Bksp`), navigation (`←`/`→`/`A`/`D`/`Space`), auto-advance (`N`), 100% zoom (`Z`), virtual folders (`1`–`9`) with atomic `0600` UTF-8 path-list export, and `Enter` jump directly into the editor — without moving or copying original images.
+  - Progressive `<=64 KB` EXIF header scan (`DateTimeOriginal`/`DateTimeDigitized`/`DateTime`) with `OffsetTimeOriginal`/`OffsetTimeDigitized`/`OffsetTime` (`0x9011`/`0x9012`/`0x9010`) UTC offset normalization, sorting (`Name`, `ChronoAsc`, `ChronoDesc`), and start-date filtering.
+  - Safety guards: atomic `0600` `culling_catalog.json` with `.bak` and `.corrupt.bak` overwrite lock (`load_failed_corrupt`), `96 MiB` RAW fast-read cap (`decode_fast_preview`), and shared failed-path set across prefetch workers to prevent decode retry loops.
+
 ## v1.2.2 — 2026-12-30
 - **macOS 11.0+ Apple Silicon (`arm64`) Support**: Aligned Apple Silicon build to official Microsoft ORT `1.19.2` (`minos=11.0`, dynamic `@rpath` bundle), matching Intel Mac (`macOS 11.0+`).
 - **CI / Packaging Fix**: Applied `cargo fmt` fixes (`xmp.rs`, `project.rs`, `mcp.rs`, `app.rs`, `style_eval.rs`) and switched `build.yml` `Info.plist` version strings to read `Cargo.toml` dynamically.

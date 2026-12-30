@@ -641,6 +641,40 @@ fn parse_exif_datetime_ascii(s: &[u8]) -> Option<i64> {
     naive_to_epoch(y, m, d, hh, mm, ss)
 }
 
+fn parse_exif_offset_secs(s: &[u8]) -> Option<i64> {
+    let txt = std::str::from_utf8(s).ok()?.trim_matches(['\0', ' ']);
+    if txt.eq_ignore_ascii_case("Z") {
+        return Some(0);
+    }
+    let bytes = txt.as_bytes();
+    let sign: i64 = match bytes.first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let (hh_s, mm_s) = match bytes.len() {
+        6 if bytes[3] == b':' => (txt.get(1..3)?, txt.get(4..6)?),
+        5 => (txt.get(1..3)?, txt.get(3..5)?),
+        _ => return None,
+    };
+    let hh: i64 = hh_s.parse().ok()?;
+    let mm: i64 = mm_s.parse().ok()?;
+    if hh > 14 || mm >= 60 || (hh == 14 && mm > 0) {
+        return None;
+    }
+    Some(sign * (hh * 3600 + mm * 60))
+}
+
+fn read_tiff_ascii_slice(bytes: &[u8], entry: usize, fcount: u32, le: bool) -> Option<&[u8]> {
+    let len = fcount as usize;
+    if len <= 4 {
+        bytes.get(entry + 8..entry + 8 + len)
+    } else {
+        let val_off = read_u32_e(bytes, entry + 8, le)? as usize;
+        bytes.get(val_off..val_off + len)
+    }
+}
+
 fn parse_tiff_datetime(bytes: &[u8]) -> Option<i64> {
     if bytes.len() < 8 {
         return None;
@@ -655,8 +689,12 @@ fn parse_tiff_datetime(bytes: &[u8]) -> Option<i64> {
         return None;
     }
     let first_ifd = read_u32_e(bytes, 4, le)? as usize;
-    let mut best_orig: Option<i64> = None;
-    let mut fallback_dt: Option<i64> = None;
+    let mut orig_dt: Option<i64> = None;
+    let mut orig_off: Option<i64> = None;
+    let mut dig_dt: Option<i64> = None;
+    let mut dig_off: Option<i64> = None;
+    let mut mod_dt: Option<i64> = None;
+    let mut mod_off: Option<i64> = None;
     let mut queue = vec![first_ifd];
     let mut visited = Vec::new();
     while let Some(ifd_off) = queue.pop() {
@@ -687,16 +725,33 @@ fn parse_tiff_datetime(bytes: &[u8]) -> Option<i64> {
                     }
                 }
                 0x9003 | 0x9004 | 0x0132 if (19..=64).contains(&fcount) => {
-                    let Some(val_off) = read_u32_e(bytes, entry + 8, le) else {
-                        continue;
-                    };
-                    let val_off = val_off as usize;
-                    if let Some(slice) = bytes.get(val_off..val_off + fcount as usize) {
+                    if let Some(slice) = read_tiff_ascii_slice(bytes, entry, fcount, le) {
                         if let Some(ts) = parse_exif_datetime_ascii(slice) {
-                            if tag == 0x9003 {
-                                best_orig = Some(ts);
-                            } else if fallback_dt.is_none() {
-                                fallback_dt = Some(ts);
+                            match tag {
+                                0x9003 => orig_dt = Some(ts),
+                                0x9004 if dig_dt.is_none() => {
+                                    dig_dt = Some(ts);
+                                }
+                                0x0132 if mod_dt.is_none() => {
+                                    mod_dt = Some(ts);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                0x9010..=0x9012 if (1..=10).contains(&fcount) => {
+                    if let Some(slice) = read_tiff_ascii_slice(bytes, entry, fcount, le) {
+                        if let Some(off) = parse_exif_offset_secs(slice) {
+                            match tag {
+                                0x9011 => orig_off = Some(off),
+                                0x9012 if dig_off.is_none() => {
+                                    dig_off = Some(off);
+                                }
+                                0x9010 if mod_off.is_none() => {
+                                    mod_off = Some(off);
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -704,11 +759,14 @@ fn parse_tiff_datetime(bytes: &[u8]) -> Option<i64> {
                 _ => {}
             }
         }
-        if best_orig.is_some() {
-            return best_orig;
-        }
     }
-    fallback_dt
+    if let Some(ts) = orig_dt {
+        Some(ts - orig_off.unwrap_or(0))
+    } else if let Some(ts) = dig_dt {
+        Some(ts - dig_off.unwrap_or(0))
+    } else {
+        mod_dt.map(|ts| ts - mod_off.unwrap_or(0))
+    }
 }
 
 /// Extract EXIF `DateTimeOriginal` (or `DateTime`) from the first 64 KB of JPEG or TIFF/RAW bytes.
@@ -958,5 +1016,66 @@ mod tests {
         buf.extend_from_slice(b"2026:11:03 08:15:42\0");
         let ts = parse_exif_datetime_header(&buf).unwrap();
         assert_eq!(format_timestamp(ts), "2026-11-03 08:15");
+    }
+
+    #[test]
+    fn applies_exif_offset_time_original_to_utc() {
+        // Helper to build IFD0 -> ExifIFD with DateTimeOriginal (0x9003) + OffsetTimeOriginal (0x9011)
+        let build = |dt: &[u8], off_bytes: &[u8]| {
+            let mut buf = Vec::new();
+            buf.extend_from_slice(b"II");
+            buf.extend_from_slice(&42u16.to_le_bytes());
+            buf.extend_from_slice(&8u32.to_le_bytes()); // IFD0 at 8
+                                                        // IFD0: 1 entry (0x8769 -> ExifIFD at 26)
+            buf.extend_from_slice(&1u16.to_le_bytes());
+            buf.extend_from_slice(&0x8769u16.to_le_bytes());
+            buf.extend_from_slice(&4u16.to_le_bytes()); // LONG
+            buf.extend_from_slice(&1u32.to_le_bytes());
+            buf.extend_from_slice(&26u32.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes()); // next IFD
+                                                        // ExifIFD at 26: 2 entries -> payload starts at 26 + 2 + 24 + 4 = 56
+            let dt_off = 56u32;
+            let tz_off = dt_off + dt.len() as u32;
+            buf.extend_from_slice(&2u16.to_le_bytes());
+            buf.extend_from_slice(&0x9003u16.to_le_bytes());
+            buf.extend_from_slice(&2u16.to_le_bytes()); // ASCII
+            buf.extend_from_slice(&(dt.len() as u32).to_le_bytes());
+            buf.extend_from_slice(&dt_off.to_le_bytes());
+            buf.extend_from_slice(&0x9011u16.to_le_bytes());
+            buf.extend_from_slice(&2u16.to_le_bytes()); // ASCII
+            buf.extend_from_slice(&(off_bytes.len() as u32).to_le_bytes());
+            if off_bytes.len() <= 4 {
+                let mut inline = [0u8; 4];
+                inline[..off_bytes.len()].copy_from_slice(off_bytes);
+                buf.extend_from_slice(&inline);
+            } else {
+                buf.extend_from_slice(&tz_off.to_le_bytes());
+            }
+            buf.extend_from_slice(&0u32.to_le_bytes()); // next IFD
+            buf.extend_from_slice(dt);
+            if off_bytes.len() > 4 {
+                buf.extend_from_slice(off_bytes);
+            }
+            buf
+        };
+
+        let jst = build(b"2026:11:03 08:15:42\0", b"+09:00\0");
+        assert_eq!(
+            format_timestamp(parse_exif_datetime_header(&jst).unwrap()),
+            "2026-11-02 23:15"
+        );
+        let est = build(b"2026:11:03 08:15:42\0", b"-05:00\0");
+        assert_eq!(
+            format_timestamp(parse_exif_datetime_header(&est).unwrap()),
+            "2026-11-03 13:15"
+        );
+        let utc = build(b"2026:11:03 08:15:42\0", b"Z\0");
+        assert_eq!(
+            format_timestamp(parse_exif_datetime_header(&utc).unwrap()),
+            "2026-11-03 08:15"
+        );
+        assert_eq!(parse_exif_offset_secs(b"+14:00\0"), Some(14 * 3600));
+        assert_eq!(parse_exif_offset_secs(b"+14:30\0"), None);
+        assert_eq!(parse_exif_offset_secs(b"+09:60\0"), None);
     }
 }
