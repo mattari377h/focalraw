@@ -47,6 +47,16 @@ workflows:
           if ls target/release/*.dylib 1>/dev/null 2>&1; then
             cp target/release/*.dylib "$APP/Contents/MacOS/"
           fi
+          if [ -f packaging/icons/focalraw_1024.png ]; then
+            ICONSET=/tmp/FocalRAW.iconset
+            rm -rf "$ICONSET" && mkdir -p "$ICONSET"
+            for sz in 16 32 128 256 512; do
+              sips -z "$sz" "$sz" packaging/icons/focalraw_1024.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+              sz2=$((sz * 2))
+              sips -z "$sz2" "$sz2" packaging/icons/focalraw_1024.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+            done
+            iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/FocalRAW.icns"
+          fi
           printf '%s\n' \
             '<?xml version="1.0" encoding="UTF-8"?>' \
             '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
@@ -56,6 +66,7 @@ workflows:
             '  <key>CFBundleDisplayName</key><string>FocalRAW</string>' \
             '  <key>CFBundleIdentifier</key><string>io.github.mattari377h.focalraw</string>' \
             '  <key>CFBundleExecutable</key><string>focalraw</string>' \
+            '  <key>CFBundleIconFile</key><string>FocalRAW</string>' \
             '  <key>CFBundlePackageType</key><string>APPL</string>' \
             "  <key>CFBundleShortVersionString</key><string>${VER}</string>" \
             "  <key>CFBundleVersion</key><string>${VER}</string>" \
@@ -145,6 +156,16 @@ workflows:
           fi
           install_name_tool -add_rpath "@executable_path" "$APP/Contents/MacOS/focalraw" 2>/dev/null || true
           ln -sf "$ORT_BASE" "$APP/Contents/MacOS/libonnxruntime.dylib"
+          if [ -f packaging/icons/focalraw_1024.png ]; then
+            ICONSET=/tmp/FocalRAW.iconset
+            rm -rf "$ICONSET" && mkdir -p "$ICONSET"
+            for sz in 16 32 128 256 512; do
+              sips -z "$sz" "$sz" packaging/icons/focalraw_1024.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+              sz2=$((sz * 2))
+              sips -z "$sz2" "$sz2" packaging/icons/focalraw_1024.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+            done
+            iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/FocalRAW.icns"
+          fi
           printf '%s\n' \
             '<?xml version="1.0" encoding="UTF-8"?>' \
             '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
@@ -154,6 +175,7 @@ workflows:
             '  <key>CFBundleDisplayName</key><string>FocalRAW</string>' \
             '  <key>CFBundleIdentifier</key><string>io.github.mattari377h.focalraw</string>' \
             '  <key>CFBundleExecutable</key><string>focalraw</string>' \
+            '  <key>CFBundleIconFile</key><string>FocalRAW</string>' \
             '  <key>CFBundlePackageType</key><string>APPL</string>' \
             "  <key>CFBundleShortVersionString</key><string>${VER}</string>" \
             "  <key>CFBundleVersion</key><string>${VER}</string>" \
