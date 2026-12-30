@@ -1,0 +1,151 @@
+name: Build macOS Intel 11+ (x86_64 + ORT 1.19.2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner label"
+        required: false
+        default: "macos-15"
+        type: string
+      publish_to_release:
+        description: "Replace Intel asset on GitHub Release tag (empty = artifact only)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  build-macos-intel-11:
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      ORT_VER: "1.19.2"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-intel-11
+
+      - name: Fetch official Microsoft ONNX Runtime osx-x86_64 (1.19.2, API 19, minos 11.0)
+        run: |
+          set -euo pipefail
+          curl -fL -o /tmp/ort-x64.tgz "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime-osx-x86_64-${ORT_VER}.tgz"
+          rm -rf /tmp/ort-x64
+          mkdir -p /tmp/ort-x64
+          tar -xzf /tmp/ort-x64.tgz -C /tmp/ort-x64 --strip-components=2
+          ls -lh /tmp/ort-x64/lib/
+          lipo -info /tmp/ort-x64/lib/libonnxruntime.dylib
+          otool -D /tmp/ort-x64/lib/libonnxruntime.dylib
+          otool -l /tmp/ort-x64/lib/libonnxruntime.dylib | grep -A3 LC_BUILD_VERSION || true
+
+      - name: Build release binary (x86_64-apple-darwin, macOS 11.0+)
+        env:
+          ORT_LIB_PATH: /tmp/ort-x64/lib
+          ORT_PREFER_DYNAMIC_LINK: "1"
+        run: cargo build --release --target x86_64-apple-darwin --bin focalraw
+
+      - name: Bundle FocalRAW.app, verify minos <= 11.0, sign & zip
+        run: |
+          set -euo pipefail
+          VER="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          APP="dist/FocalRAW.app"
+          rm -rf dist out
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" out
+          cp target/x86_64-apple-darwin/release/focalraw "$APP/Contents/MacOS/focalraw"
+          chmod +x "$APP/Contents/MacOS/focalraw"
+          ORT_REAL="$(find /tmp/ort-x64/lib -maxdepth 1 -type f -name 'libonnxruntime*.dylib' | head -n1)"
+          ORT_BASE="$(basename "$ORT_REAL")"
+          cp "$ORT_REAL" "$APP/Contents/MacOS/$ORT_BASE"
+          chmod 755 "$APP/Contents/MacOS/$ORT_BASE"
+          install_name_tool -id "@rpath/$ORT_BASE" "$APP/Contents/MacOS/$ORT_BASE"
+          OLD_REF="$(otool -L "$APP/Contents/MacOS/focalraw" | awk '/libonnxruntime/{print $1; exit}')"
+          if [ -n "$OLD_REF" ] && [ "$OLD_REF" != "@rpath/$ORT_BASE" ]; then
+            install_name_tool -change "$OLD_REF" "@rpath/$ORT_BASE" "$APP/Contents/MacOS/focalraw"
+          fi
+          install_name_tool -add_rpath "@executable_path" "$APP/Contents/MacOS/focalraw" 2>/dev/null || true
+          ln -sf "$ORT_BASE" "$APP/Contents/MacOS/libonnxruntime.dylib"
+          printf '%s\n' \
+            '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+            '<plist version="1.0">' \
+            '<dict>' \
+            '  <key>CFBundleName</key><string>FocalRAW</string>' \
+            '  <key>CFBundleDisplayName</key><string>FocalRAW</string>' \
+            '  <key>CFBundleIdentifier</key><string>io.github.mattari377h.focalraw</string>' \
+            '  <key>CFBundleExecutable</key><string>focalraw</string>' \
+            '  <key>CFBundlePackageType</key><string>APPL</string>' \
+            "  <key>CFBundleShortVersionString</key><string>${VER}</string>" \
+            "  <key>CFBundleVersion</key><string>${VER}</string>" \
+            '  <key>LSMinimumSystemVersion</key><string>11.0</string>' \
+            '  <key>NSHighResolutionCapable</key><true/>' \
+            '  <key>NSHumanReadableCopyright</key><string>MIT License</string>' \
+            '</dict>' \
+            '</plist>' > "$APP/Contents/Info.plist"
+          codesign --force --sign - "$APP/Contents/MacOS/$ORT_BASE"
+          codesign --force --deep --sign - "$APP"
+          lipo -info "$APP/Contents/MacOS/focalraw"
+          lipo -info "$APP/Contents/MacOS/$ORT_BASE"
+          otool -l "$APP/Contents/MacOS/focalraw" | grep -A3 LC_BUILD_VERSION || true
+          otool -l "$APP/Contents/MacOS/$ORT_BASE" | grep -A3 LC_BUILD_VERSION || true
+          python3 - "$APP/Contents/MacOS/focalraw" "$APP/Contents/MacOS/$ORT_BASE" <<'PY'
+          import struct, sys
+          for p in sys.argv[1:]:
+              d = open(p, "rb").read(8192)
+              ncmds, = struct.unpack_from("<I", d, 16)
+              off = 32
+              ok = False
+              for _ in range(ncmds):
+                  cmd, sz = struct.unpack_from("<II", d, off)
+                  if cmd == 0x32:
+                      _, minos, _, _ = struct.unpack_from("<IIII", d, off+8)
+                      maj, mn = (minos>>16), (minos>>8)&255
+                      print(f"{p}: minos={maj}.{mn}")
+                      assert (maj, mn) <= (11, 0), f"minos {maj}.{mn} > 11.0"
+                      ok = True
+                  off += sz
+              assert ok, f"no LC_BUILD_VERSION in {p}"
+          PY
+          otool -L "$APP/Contents/MacOS/focalraw"
+          if /usr/bin/pgrep oahd >/dev/null 2>&1 || [ -f /Library/Apple/usr/share/rosetta/rosetta ] || [ "$(uname -m)" = "x86_64" ]; then
+            arch -x86_64 "$APP/Contents/MacOS/focalraw" --version
+          fi
+          ZIP="FocalRAW-v${VER}-macos-x86_64.zip"
+          (cd dist && ditto -c -k --keepParent FocalRAW.app "../out/${ZIP}")
+          (cd out && shasum -a 256 "${ZIP}" > SHA256SUMS-macos-x86_64.txt)
+          ls -lh out/
+          cat out/SHA256SUMS-macos-x86_64.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: focalraw-macos-intel-11
+          path: out/*
+          retention-days: 30
+
+      - name: Optional Release asset replace + SHA256SUMS update
+        if: inputs.publish_to_release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.publish_to_release }}
+        run: |
+          set -euo pipefail
+          ZIP="$(ls out/FocalRAW-v*-macos-x86_64.zip | head -n1)"
+          ZIP_BASE="$(basename "$ZIP")"
+          gh release upload "$TAG" "$ZIP" --clobber
+          gh release download "$TAG" -p SHA256SUMS.txt -O /tmp/SHA256SUMS.txt
+          NEW_LINE="$(cat out/SHA256SUMS-macos-x86_64.txt)"
+          grep -v "  ${ZIP_BASE}$" /tmp/SHA256SUMS.txt > /tmp/SHA256SUMS.new || true
+          printf '%s\n' "$NEW_LINE" >> /tmp/SHA256SUMS.new
+          sort -k2 /tmp/SHA256SUMS.new > /tmp/SHA256SUMS.txt
+          cp /tmp/SHA256SUMS.txt out/SHA256SUMS.txt
+          gh release upload "$TAG" out/SHA256SUMS.txt --clobber
+          cat out/SHA256SUMS.txt
