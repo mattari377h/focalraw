@@ -4057,42 +4057,42 @@ impl MiruPhotoApp {
                                 .inner_margin(5.0)
                                 .show(ui, |ui| {
                                     ui.set_width(card_w - 12.0);
-                                    let (img_rect, resp) = ui.allocate_exact_size(
-                                        Vec2::new(card_w - 12.0, img_h),
-                                        Sense::click(),
-                                    );
-                                    ui.painter().rect_filled(img_rect, 2.0, BG_BASE);
-                                    if let Some(t) = tex {
-                                        let sz = t.size_vec2();
-                                        let sc = (img_rect.width() / sz.x.max(1.0))
-                                            .min(img_rect.height() / sz.y.max(1.0));
-                                        let draw_r =
-                                            Rect::from_center_size(img_rect.center(), sz * sc);
-                                        ui.painter().image(
-                                            t.id(),
-                                            draw_r,
-                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                            Color32::WHITE,
+                                    ui.vertical(|ui| {
+                                        let (img_rect, resp) = ui.allocate_exact_size(
+                                            Vec2::new(card_w - 12.0, img_h),
+                                            Sense::click(),
                                         );
-                                    }
-                                    if vf_count > 0 {
-                                        let badge = Rect::from_min_size(
-                                            Pos2::new(
-                                                img_rect.right() - 28.0,
-                                                img_rect.top() + 4.0,
-                                            ),
-                                            Vec2::new(24.0, 16.0),
-                                        );
-                                        ui.painter().rect_filled(badge, 3.0, ACCENT);
-                                        ui.painter().text(
-                                            badge.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            format!("{vf_count}"),
-                                            egui::FontId::proportional(11.0),
-                                            BG_BASE,
-                                        );
-                                    }
-                                    ui.horizontal(|ui| {
+                                        ui.painter().rect_filled(img_rect, 2.0, BG_BASE);
+                                        if let Some(t) = tex {
+                                            let sz = t.size_vec2();
+                                            let sc = (img_rect.width() / sz.x.max(1.0))
+                                                .min(img_rect.height() / sz.y.max(1.0));
+                                            let draw_r =
+                                                Rect::from_center_size(img_rect.center(), sz * sc);
+                                            ui.painter().image(
+                                                t.id(),
+                                                draw_r,
+                                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                                Color32::WHITE,
+                                            );
+                                        }
+                                        if vf_count > 0 {
+                                            let badge = Rect::from_min_size(
+                                                Pos2::new(
+                                                    img_rect.right() - 28.0,
+                                                    img_rect.top() + 4.0,
+                                                ),
+                                                Vec2::new(24.0, 16.0),
+                                            );
+                                            ui.painter().rect_filled(badge, 3.0, ACCENT);
+                                            ui.painter().text(
+                                                badge.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                format!("{vf_count}"),
+                                                egui::FontId::proportional(11.0),
+                                                BG_BASE,
+                                            );
+                                        }
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(fname)
@@ -4101,52 +4101,53 @@ impl MiruPhotoApp {
                                             )
                                             .truncate(),
                                         );
-                                    });
-                                    ui.horizontal(|ui| {
-                                        let (st_lbl, st_fg) = match st {
-                                            CullStatus::Pick => (
-                                                self.lang.t("採", "P"),
-                                                Color32::from_rgb(0x4d, 0xb8, 0x76),
-                                            ),
-                                            CullStatus::Reject => (
-                                                self.lang.t("不", "X"),
-                                                Color32::from_rgb(0xc9, 0x5a, 0x5a),
-                                            ),
-                                            CullStatus::Unrated => {
-                                                (self.lang.t("未", "-"), TEXT_MUTED)
-                                            }
-                                        };
-                                        ui.label(
-                                            RichText::new(st_lbl).color(st_fg).small().strong(),
-                                        );
-                                        if let Some(sh) = sharp {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "{} {sh}",
-                                                    self.lang.t("鮮", "S")
-                                                ))
-                                                .color(TEXT_MUTED)
-                                                .small(),
-                                            );
-                                        }
-                                        if let Some(ref pr) = pred {
-                                            let pct = (pr.pick_prob * 100.0).round() as u8;
-                                            let col = if pr.pick_prob >= 0.72 {
-                                                Color32::from_rgb(0x4d, 0xb8, 0x76)
-                                            } else if pr.pick_prob <= 0.28 {
-                                                Color32::from_rgb(0xe0, 0x6b, 0x6b)
-                                            } else {
-                                                TEXT_MUTED
+                                        ui.horizontal(|ui| {
+                                            let (st_lbl, st_fg) = match st {
+                                                CullStatus::Pick => (
+                                                    self.lang.t("採", "P"),
+                                                    Color32::from_rgb(0x4d, 0xb8, 0x76),
+                                                ),
+                                                CullStatus::Reject => (
+                                                    self.lang.t("不", "X"),
+                                                    Color32::from_rgb(0xc9, 0x5a, 0x5a),
+                                                ),
+                                                CullStatus::Unrated => {
+                                                    (self.lang.t("未", "-"), TEXT_MUTED)
+                                                }
                                             };
                                             ui.label(
-                                                RichText::new(format!("AI {pct}%"))
-                                                    .color(col)
-                                                    .small()
-                                                    .strong(),
+                                                RichText::new(st_lbl).color(st_fg).small().strong(),
                                             );
-                                        }
-                                    });
-                                    resp
+                                            if let Some(sh) = sharp {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} {sh}",
+                                                        self.lang.t("鮮", "S")
+                                                    ))
+                                                    .color(TEXT_MUTED)
+                                                    .small(),
+                                                );
+                                            }
+                                            if let Some(ref pr) = pred {
+                                                let pct = (pr.pick_prob * 100.0).round() as u8;
+                                                let col = if pr.pick_prob >= 0.72 {
+                                                    Color32::from_rgb(0x4d, 0xb8, 0x76)
+                                                } else if pr.pick_prob <= 0.28 {
+                                                    Color32::from_rgb(0xe0, 0x6b, 0x6b)
+                                                } else {
+                                                    TEXT_MUTED
+                                                };
+                                                ui.label(
+                                                    RichText::new(format!("AI {pct}%"))
+                                                        .color(col)
+                                                        .small()
+                                                        .strong(),
+                                                );
+                                            }
+                                        });
+                                        resp
+                                    })
+                                    .inner
                                 })
                                 .inner;
 
