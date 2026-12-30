@@ -1,145 +1,136 @@
-# FocalRAW (formerly `miru-photo-rs`)
+# FocalRAW
 
-Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust (`eframe`/`egui` + `rayon` + `image` + `rawler` + `ab_glyph` + `ort`).
+Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust (`eframe`/`egui` + `rayon` + `rawler` + `ort`).  
+No Python runtime. No cloud upload. No telemetry. **Japanese & English (`JA / EN`) built in.**
 
-- Single native binary (**~55 MB Linux / ~42 MB Windows x86_64**, statically linked ONNX Runtime, telemetry disabled, zero Python / Conda runtime needed)
-- **Supported OS / 対応OS**: Linux (`x86_64`), Windows 11 (`x86_64`), macOS (`arm64` / `x86_64` CI — see table below)
-- **Flat matte dark UI** (`#15171b` / `#1a1d22` / `#232730` / `#e8b84a` amber accent)
-- **Fused parallel pixel pipeline** with resolution-scaled blur/sharpness for preview == full-res export parity
-- **AI-Native Loopback Bridge** (`127.0.0.1` + `0600` bearer token) so humans and AI agents edit the exact same live canvas
-- **Bilingual UI (`JA / EN`)**: Instant top-bar language toggle, `--lang ja|en` CLI flag, persistent preference, and `set_lang` bridge action for Japanese & English users
+<p align="center">
+  <a href="https://github.com/mattari377h/focalraw/releases/tag/v1.2.0"><strong>⬇ Download v1.2.0 (Windows / Linux / macOS ARM64 & Intel)</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#features">Features</a>
+  &nbsp;·&nbsp;
+  <a href="#os-別ダウンロード導入手順--download-by-os">Install</a>
+  &nbsp;·&nbsp;
+  <a href="#technical-details--詳細ベンチマーク">Benchmarks</a>
+</p>
 
 ![FocalRAW Split-Wipe Before/After on 90.5MP CC0 Mt. Fuji](docs/hero_split_fuji.png)
 
-## Supported OS / 対応OS
-**One-click downloads (no GitHub login required)**: [**GitHub Releases (`v1.2.0`)**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.0)
+## OS 別ダウンロード・導入手順 / Download by OS
 
-| OS | Architecture | Release File | Status | Real-Device Verification | CJK Font |
-| --- | --- | --- | --- | --- | --- |
-| **Windows** 11 (OpenGL `glow`) | `x86_64` | `FocalRAW-v1.2.0-windows-x86_64.zip` | **Available** (`v1.2.0` pre-release) | Verified (Build `26300`, `42 MB`) | Yu Gothic / Meiryo |
-| **Linux** (X11 / OpenGL `glow`) | `x86_64` | `FocalRAW-v1.2.0-linux-x86_64.tar.gz` | **Available** (`v1.2.0` pre-release) | Verified (full AI suite, 90.5 MP RAW/JPEG) | Noto CJK |
-| **macOS** 13.4+ (Apple Silicon) | `arm64` | `FocalRAW-v1.2.0-macos-arm64.zip` | **Available** (`v1.2.0` pre-release; Codemagic `mac_mini_m2` verified `53ac90c`) | Untested on physical Mac GUI (`otool -L` / `--version` OK) | Hiragino Sans / PingFang |
-| **macOS** 13.4+ (Intel) | `x86_64` | `FocalRAW-v1.2.0-macos-x86_64.zip` | **Available** (`v1.2.0` pre-release; full-feature w/ bundled ORT `1.23.2`, `e641e75`) | Rosetta 2 `--version` OK; physical Intel Mac GUI untested | Hiragino Sans / PingFang |
+[**GitHub Releases (`v1.2.0` Pre-release)**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.0) — **GitHub ログイン不要・単層アーカイブで展開してすぐ使えます。**
 
-> **Note**: Each Release file is a **single-layer** archive ready to unpack and run (zero double-zip). Linux `.tar.gz` preserves executable permissions and includes `FocalRAW.desktop`. macOS `.app` bundles will be ad-hoc signed (`codesign --sign -`, **not** Apple-notarized).
+| OS | CPU | Download File | Size | Status |
+| --- | --- | --- | ---: | --- |
+| **Windows 10 / 11** | `x86_64` | [`FocalRAW-v1.2.0-windows-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/FocalRAW-v1.2.0-windows-x86_64.zip) | 15.7 MB | Verified (Win 11 Build `26300`) |
+| **Linux** (X11 / OpenGL) | `x86_64` | [`FocalRAW-v1.2.0-linux-x86_64.tar.gz`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/FocalRAW-v1.2.0-linux-x86_64.tar.gz) | 20.2 MB | Verified (Linux X11 `glow`) |
+| **macOS 13.4+** (Apple Silicon) | `arm64` | [`FocalRAW-v1.2.0-macos-arm64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/FocalRAW-v1.2.0-macos-arm64.zip) | 16.6 MB | Built & signed (`otool -L` / `--version` OK; GUI untested) |
+| **macOS 13.4+** (Intel) | `x86_64` | [`FocalRAW-v1.2.0-macos-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/FocalRAW-v1.2.0-macos-x86_64.zip) | 20.2 MB | Built & signed w/ ORT `1.23.2` (Rosetta 2 OK; GUI untested) |
 
-## Download & Run (by OS) / OS別 導入手順
+> Checksums: [`SHA256SUMS.txt`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/SHA256SUMS.txt) · 32-bit `x86` is not supported.
 
-### Windows (`x86_64`)
-1. Download `FocalRAW-v1.2.0-windows-x86_64.zip` from [**Releases**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.0).
-2. Extract the folder and double-click **`focalraw.exe`** (keep any bundled `*.dll` files in the same folder).
-3. Config/profiles/models live in `%USERPROFILE%\.image_editor_data\`; UI uses `Yu Gothic` / `Meiryo` automatically.
+<details>
+<summary><strong>Windows 導入手順</strong></summary>
 
-### Linux (`x86_64`)
-1. Download `FocalRAW-v1.2.0-linux-x86_64.tar.gz` from [**Releases**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.0).
-2. Extract and run (executable bit is already preserved; `FocalRAW.desktop` is included):
+1. `FocalRAW-v1.2.0-windows-x86_64.zip` を展開。
+2. **`focalraw.exe`** をダブルクリック（単一バイナリ・追加 DLL / Python 不要、`Yu Gothic` / `Meiryo` 自動読込）。
+3. 設定・学習プロファイル・AI モデルは `%USERPROFILE%\.image_editor_data\` に保存されます。
+</details>
+
+<details>
+<summary><strong>Linux 導入手順</strong></summary>
+
+1. 展開して実行（実行権限 `+x` 保持済み、`FocalRAW.desktop` 同梱）：
    ```bash
    tar -xzf FocalRAW-v1.2.0-linux-x86_64.tar.gz
    ./FocalRAW-v1.2.0-linux-x86_64/focalraw
    ```
-3. Optional source build:
+2. ソースビルドする場合：
    ```bash
    sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libwayland-dev
    cargo test --release && cargo build --release
    ```
+</details>
 
-### macOS 13.4+ (`arm64` Apple Silicon / `x86_64` Intel)
-- **Apple Silicon (`arm64`)**: Download `FocalRAW-v1.2.0-macos-arm64.zip` (~16.6 MB, single-layer `FocalRAW.app`) from [**Releases**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.0).
-- **Intel (`x86_64`)**: Download `FocalRAW-v1.2.0-macos-x86_64.zip` (~19.3 MB, single-layer `FocalRAW.app` with bundled official Microsoft ONNX Runtime `1.23.2` — full AI cutout features included, zero Homebrew needed).
-- Clear quarantine once (ad-hoc signed, not Apple-notarized), then open:
+<details>
+<summary><strong>macOS 13.4+ 導入手順（Apple Silicon / Intel 共通）</strong></summary>
+
+1. ご利用の Mac に合わせて `arm64`（M1〜M4）または `x86_64`（Intel、公式 `libonnxruntime.1.23.2.dylib` 同梱・Homebrew 不要）を展開し、`FocalRAW.app` を取り出します。
+2. ad-hoc 署名（Apple 未公証）のため、初回のみ検疫属性を外して起動します：
    ```bash
    xattr -dr com.apple.quarantine FocalRAW.app
    open FocalRAW.app
    ```
-3. Optional source build: `cargo build --release --bin focalraw`.
+</details>
+
+## AI Cutout & Selection Demo
+
+Live GUI recording (`ISNet 1024` / `De-halo` / `CLIPSeg` text select / `SegFormer-B2` sky & grass / `MobileSAM` click select / `Refine Mask` / `JA ↔ EN` toggle):
+
+![FocalRAW AI Cutout & Selection Live Demo](docs/cutout_demo.gif)
+
+*Current model research comparison (`ISNet 1024` vs `v4+GF` vs `BiRefNet-lite` + disagreement map across `ECSSD` / `Oxford-Pet` / `DIS5K`):*
+
+![Model Comparison and Disagreement Heatmap](docs/model_compare_preview.jpg)
 
 ## Features
-- **Adjustments (12 sliders + direct numeric input + double-click reset)**: Exposure (EV), Brightness, Contrast, Saturation, Shadows, Highlights, Temperature (K), Tint, Sharpness, Blur, Vignette, Grayscale
-- **1-Click Presets**: Original, Cinema Warm, Cool Sky, Mono Contrast, Film Fade, Portrait Soft
-- **5-Channel Tone Curve**: `RGB` / `Red` / `Green` / `Blue` / `Luminosity` with live histogram backdrop
-- **Exact White Balance**: Click-to-neutralize eyedropper with fixed `120×120` amber crosshair magnifier + Auto WB
-- **Compare Views**: Interactive **Split-Wipe (`S`)** with draggable divider + full Before/After (`\`)
-- **Layers & Masks**: Add, Delete, Duplicate, Move Up/Down, Visibility, Opacity, 6 Blend Modes (`Normal`, `Multiply`, `Screen`, `Overlay`, `Darken`, `Lighten`), Merge Down, Flatten, Mask Display & White/Black Paint
-- **Tools & Transform**: Offline Auto Subject Cutout, Crop (Free / `16:9` / `3:2` / `4:3` / `1:1`), Rotate, Flip, Resize (Lanczos3), Rect/Ellipse Selection (`mask`/`delete`/`fill`), Brush, Eraser, Healing Brush, Color Picker, CJK Text Layers
-- **RAW & Export**: Pure-Rust **`rawler 0.8.0`** (**738 cameras**, **29+ extensions**: `.CR3`, `.NEF`, `.ARW`, `.RAF`, `.ORF`, `.RW2`, `.PEF`, `.DNG`, `.SRW`, `.3FR`, `.IIQ`, etc.) with PPG Bayer & X-Trans demosaic, Fuji SuperCCD rotation, Bradford D65 color matrices, `catch_unwind` crash resilience, and highest-res embedded-JPEG fallback (incl. `.CR3` ISOBMFF & `.RAF`). JPEG quality slider (`60..=100`, default `95`), PNG/TIFF/WebP support, drag-and-drop open, persistent prefs (`~/.image_editor_data/miru_rs_prefs.json`, `0600`).
 
-## Neural Subject Cutout (`neural_cutout.rs`, Pure Rust `ort`)
-- **Zero Python runtime**: Runs ONNX models directly inside `focalraw` (`ort 2.0.0-rc.15`, telemetry explicitly disabled, CPU threads capped `1..=8`, zero runtime network downloads).
-- **5 selectable engines** (Tools tab dropdown or Bridge `auto_cutout` `{"mode": "auto"|"birefnet_hq"|"isnet_fast"|"focalraw_v4"|"fast_kmeans"}`):
-  1. `auto`: Picks `BiRefNet-lite HQ` → `ISNet 1024 (Fast HQ)` → `FocalRAW v4` → `Fast K-Means` based on installed models.
-  2. `birefnet_hq`: `BiRefNet-lite` (`1024×1024`, ImageNet norm, auto sigmoid).
-  3. `isnet_fast`: `ISNet-general-use` (`1024×1024`, direct high-res inference — skips `MobileSAM` + refiner + GF; structurally faster than `v4`/`v5` pipelines).
-  4. `focalraw_v4`: Legacy custom refiner pipeline (`ISNet` + `MobileSAM` encoder + `focalraw_decoder_v4.onnx` + pure-Rust `fast_guided_filter`).
-  5. `fast_kmeans`: Zero-model border-color K-Means fallback (`~42–113 ms`).
-- **Measured `DIS5K-TE1` fine-structure benchmark (`n=120`, original extracted resolution capped `max_side=1024`, `BF1(2px)`, marginal 1,000-resample bootstrap 95% CI — note: `ISNet` itself was pretrained on `DIS5K-TR`; `DIS5K-TE1` is the unseen holdout split)**:
-  - `isnet_fast` (`1024×1024`): IoU **`0.9216 [0.9055, 0.9356]`**, BF1 **`0.9326 [0.9192, 0.9439]`**, MAE **`0.0080 [0.0071, 0.0090]`** (`2.78–2.81 s` warm CPU, `n=3` post-cold; `py_iou=0.9980–0.9996` vs Python ORT).
-  - `focalraw_v4` (`256×256 + GF`): IoU `0.8610 [0.8274, 0.8917]`, BF1 `0.8560 [0.8330, 0.8796]`, MAE `0.0210 [0.0185, 0.0238]` (`3.89–4.98 s` warm CPU).
-  - Experimental `v5_gn` (`512×512`, `GroupNorm + accum=4`, single seed `377`, kept offline): IoU `0.9224 [0.9071, 0.9354]`, BF1 `0.9317 [0.9186, 0.9428]`, MAE `0.0091 [0.0080, 0.0101]` raw (`0.9129 / 0.9233 / 0.0135` with `GF r=4`). Not shipped because it requires `ISNet + MobileSAM` upstream without surpassing `isnet_fast` on this single-seed run.
-- **Portable model discovery**: `$FOCALRAW_MODELS_DIR` → `<exe_dir>/models/` → `~/.image_editor_data/models/`. Missing models automatically fall back to `fast_kmeans` without crashing (verified).
-- **Measured parity vs Python ORT (`n=4` test images: `camera_lens`, `bird_feathers`, `train_wires`, `portrait_hair`, Linux x86_64 CPU)**:
-  - `birefnet_hq` vs Python `BiRefNet-lite`: **Mean IoU `0.9990`, BF1(2px) `0.9986`**, `MAE 0.0004–0.0014` (`11.95–14.96 s` warm; Bridge `EXEC_TIMEOUT=60s`).
-  - `focalraw_v4` vs Python `BiRefNet-lite`: `IoU 0.9027–0.9955`, `BF1 0.6884–0.9889` (`3.89–4.98 s` warm).
-  - `fast_kmeans` vs Python `BiRefNet-lite`: `IoU 0.0982–0.9069`, `BF1 0.0049–0.5057` (`42–113 ms`).
-- **Added Bridge actions**: `cutout_models` (reports all 7 AI model flags incl. `isnet_fast`), `select_class` (`SegFormer-B2` ADE20K classes with Guided Filter edge snapping + small-island cleanup), `select_text` (`CLIPSeg` open-vocabulary English prompt with pure-Rust BPE tokenizer, Guided Filter + gentle smoothstep anti-halo + island cleanup), `sam_click` (`MobileSAM` interactive click points with strict-prefix `low_res_masks` reuse, `argmax(iou_predictions)`, Guided Filter & positive-point-preserving island cleanup), `sam_reset`, `refine_mask` (interactive edge shift, softness, Guided Filter & island cleanup), `decontaminate_edges` (edge color de-halo leaving opaque interior bit-exact), `inpaint_mask` (`LaMa` object removal), `export_style`, `import_style`, `batch_auto_edit`.
-- **Verified offline AI suite (Linux x86_64 CPU, `n=1` smoke test per scene)**:
-  - `SegFormer-B2`: `sky` (`64.3%`, `1.18 s` cold), `grass` (`40.6%`, `785 ms`).
-  - `CLIPSeg`: `"bird"` (`18.9%`, `1.28 s`).
-  - `MobileSAM`: click 1 (`IoU=0.939`, `1.09 s` cold), click 2 cached (`42.4 ms`, `25.8×` faster).
-  - `LaMa`: `15.9 s` cold, unmasked corner `MAE=0.000` (bit-exact seam preservation).
-  - `Style I/O`: export/import `5` entries round-trip verified; `Batch Auto-Edit`: `5` images exported with `0` errors.
-  - `fast_guided_filter`: automatically downsamples images exceeding `2400×1600` (~3.8 MP) to bound peak RAM on 90 MP photos.
+- **Fast RAW & Photo Editing**: Pure-Rust `rawler 0.8.0` (**738 cameras**, `.CR3`, `.NEF`, `.ARW`, `.RAF`, `.ORF`, `.RW2`, `.PEF`, `.DNG`, etc.), 12 adjustments, 1-click presets, 5-channel tone curve, WB eyedropper + loupe, Split-Wipe (`S`), layers & 6 blend modes, crop/rotate/flip/resize, brush/eraser/healing/text.
+- **Offline AI Cutout & Editing (`ort`, zero Python)**:
+  - **5 cutout modes**: `Auto`, `BiRefNet-lite HQ`, `ISNet 1024 (Fast HQ)`, `FocalRAW v4`, `Fast K-Means` (zero-model fallback).
+  - **Selection & Cleanup**: `SegFormer-B2` class select, `CLIPSeg` text select, `MobileSAM` multi-click select (with strict-prefix `low_res_masks` reuse & positive-point-preserving island cleanup), Guided Filter edge refine, RGB edge de-halo, `LaMa` object removal.
+  - **Optional models**: Place ONNX files in `$FOCALRAW_MODELS_DIR`, `<exe_dir>/models/`, or `~/.image_editor_data/models/`. Without models, FocalRAW launches immediately and uses `fast_kmeans`.
+- **Personal Edit Style Learning (`style_ai v3`)**: Learns your editable sliders and tone curve distribution per scene locally (`~/.image_editor_data/user_profiles/`, `0600`), supports style export/import and batch auto-edit.
+- **AI-Native Local Bridge**: Strictly `127.0.0.1` loopback with `0600` bearer token so humans and AI agents share the exact same live canvas.
+- **Bilingual UI (`JA / EN`)**: Instant toggle in the top bar, `--lang ja|en`, persistent preference.
 
-## Personal Edit Style (`style_ai.rs` v3)
-- **Scene-aware learning & tone curve FT (`style_ai.rs` v3)**:
-  - **Auto-record on Export / `"この編集を学習"` / `learn_style` bridge action**: Saves a deterministic **40-dim** feature vector (16-bin luminance histogram, 7 percentiles `p05..p95`, 3-zone spatial luminance, 7 color-band ratios, saturation/std/dark/bright), detected scene class (8 categories via `classify_scene`), 8 **editable** slider values, and rendered `after_pcts` atomically into `~/.image_editor_data/user_profiles/<user>.json` (`0700` dir / `0600` file, username sanitized against path traversal, capped at 200 entries).
-  - **3-tier prediction (`auto_edit`)**:
-    1. **`>= 5` feature pairs**: Scene-weighted Ridge regression (`< 1 ms`, zero external ML runtime) predicting **editable sliders** plus a monotonic 5-point editable `tone_curves.rgb` curve synthesized from target `p05..p95`.
-    2. **`1–4` legacy/partial entries**: Simple history mean (backward compatible with legacy JSON profiles).
-    3. **`0` entries**: `compute_auto_levels` fallback.
-  - **Synthetic benchmark (`style_ai` unit test, not real human edit pairs)**: `p05..p95` MAE `auto_levels=0.1912 / mean=0.1491 → v3=0.0078`, `temp_MAE 14.0 → 0.0`.
-  - **Bridge actions**: `learn_style`, `style_status`, `auto_edit` (plus `style_learned` metadata on `export`).
+## Keyboard Shortcuts
 
-## Measured Performance (Linux x86_64, 16-core CPU, X11/OpenGL `glow`, Release)
+| Key | Action |
+| --- | --- |
+| `Ctrl+O` / `Ctrl+E` | Open file / Export |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
+| `S` / `\` / `J` | Split-Wipe / Full Before-After / Clipping zebra |
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / Paste adjustments |
+| `F` / `R` | Focus mode / Reset active layer |
+| `0` / `1` / `[` / `]` | Zoom Fit / 100% / Brush size |
+
+<details>
+<summary><strong>Technical Details / 詳細ベンチマーク・Bridge・制限事項</strong></summary>
+
+### Measured Performance (Linux x86_64, 16-core CPU, X11/OpenGL `glow`, Release)
 | Workload | Legacy Python (`1400px`) | `FocalRAW` (`1400px`) | Notes |
 | --- | ---: | ---: | --- |
 | `Eibsee_Alps_CC0.jpg` (`4608×3456`) Decode | `181.2 ms` | **`108.6 ms`** | `1.7×` faster |
 | `Eibsee_Alps_CC0.jpg` Full FX (`1400×1050`) | `411.7 ms` | **`27.7 ms`** | **`14.9×` faster** |
 | `Nikon_D700_CC0.NEF` (`4256×2832`) Decode | `136.5 ms` | **`50.1 ms`** | `2.7×` faster |
-| `Mount_Fuji_sunset_CC0.jpg` (**90.5 MP**, `11650×7767`) | — | **`390.5 ms` dec / `8.1 ms` FX / `2.70 s` export** | `JPG MAE = 0.51 / P99 = 2` |
+| `Mount_Fuji_sunset_CC0.jpg` (**90.5 MP**) | — | **`390.5 ms` dec / `8.1 ms` FX / `2.70 s` export** | `JPG MAE = 0.51 / P99 = 2` |
 
-Preview-vs-Export parity verified across 18 real-photo cases (`DSC_7100.JPG` PNG `MAE 0.00–0.58 / P99 ≤ 2`, JPG `MAE 0.66–1.08 / P99 ≤ 4`; high-frequency outdoor landscape `4032×3024` `vivid combo PNG MAE = 1.60`).
+### Neural Cutout Benchmarks (Original Resolution, 1,000-resample paired bootstrap 95% CI)
+- **`DIS5K-TE1` (`n=120`, fine structures; note `ISNet` was pretrained on `DIS5K-TR`)**:
+  - `isnet_1024_true`: IoU `0.9228 [0.9070, 0.9366]`, BF1 `0.9326 [0.9193, 0.9437]`, MAE `0.0071 [0.0062, 0.0081]`.
+  - `v4_gf`: IoU `0.8610`, BF1 `0.8560`, MAE `0.0210`.
+- **`ECSSD` (`n=50`) & `Oxford-IIIT Pet` (`n=36`, `trimap==3` ignore; note `v4` was trained on `ECSSD/Pet` train splits)**:
+  - `ECSSD`: `v4_gf` IoU `0.8649` vs `isnet_1024_true` `0.8320` (`ΔIoU +0.0330 [+0.0054, +0.0670]`).
+  - `Oxford-Pet`: `v4_gf` IoU `0.9236` vs `isnet_1024_true` `0.8830` (`ΔIoU +0.0406 [+0.0071, +0.0815]`).
+- **Rust vs Python ORT parity (`n=4`)**: `BiRefNet-lite` Mean IoU `0.9990` / BF1 `0.9986` (`11.95–14.96 s` warm CPU); `ISNet 1024` `2.78–2.81 s` warm CPU.
+- **Note**: Both `ISNet` and `v4` perform strongest on their own training domains. We are evaluating image-level early-exit cascading to `BiRefNet-lite` for general robustness.
 
-## Keyboard Shortcuts
-| Key | Action |
-| --- | --- |
-| `Ctrl+O` / `Ctrl+E` | Open file / Export |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
-| `S` / `\` / `J` | Split-Wipe compare / Full Before-After / Highlight & Shadow clipping zebra |
-| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / Paste adjustments |
-| `F` | Focus mode (hide side panels) |
-| `R` | Reset active layer adjustments (undoable) |
-| `0` / `1` | Zoom Fit / 100% |
-| `[` / `]` | Decrease / Increase brush size |
-| Double-click label | Reset individual slider |
+### AI-Native Control Bridge (`bridge.rs`)
+Binds strictly to `127.0.0.1` (ephemeral port, `0600` bearer token at `~/.image_editor_data/agent_bridge.json`, constant-time auth, 256 KB body cap):  
+`state`, `open`, `set_adjustments`, `preset`, `reset`, `auto_levels`, `auto_edit`, `learn_style`, `style_status`, `export_style`, `import_style`, `batch_auto_edit`, `set_lang`, `wb`, `set_raw_mode`, `auto_cutout`, `cutout_models`, `select_class`, `select_text`, `sam_click`, `sam_reset`, `refine_mask`, `decontaminate_edges`, `inpaint_mask`, `crop`, `rotate`, `flip`, `resize`, `add_text`, `layer_*`, `undo`, `redo`, `compare`, `clipping`, `split`, `tab`, `zoom`, `screenshot`, `export`, `quit`.
 
-## Build from Source (All OSes)
+### Known Limitations
+- **RAW proprietary variants**: Unimplemented compressed formats (e.g., Nikon Z 8 `HE`/`HE*` 8-bit) fall back to full-resolution embedded JPEG (`8256×5504`) with a status-bar notice.
+- **License notice**: FocalRAW source is MIT; `rawler` is LGPL-2.1. Intel Mac build bundles unmodified Microsoft ONNX Runtime `1.23.2` (MIT).
+- **OS GUI verification**: Verified on real Linux X11 (`glow`) and Windows 11 Build `26300`. macOS ARM64 & Intel builds are verified via CI (`otool -L`, `lipo -info`, `--version` / Rosetta 2); physical Mac GUI testing is pending.
+</details>
+
+## Build from Source
 ```bash
 cargo test --release
 cargo build --release
 ./launch.sh --user default /path/to/photos/
 ```
-
-## AI-Native Control Bridge (`bridge.rs`)
-Binds strictly to `127.0.0.1` (random ephemeral port) and writes a `0600` bearer token file to `~/.image_editor_data/agent_bridge.json` (automatically removed on clean exit). Supports constant-time auth, 256 KB body cap, and strict action allowlist:
-
-`state`, `open`, `set_adjustments`, `preset`, `reset`, `auto_levels`, `auto_edit`, `learn_style`, `style_status`, `export_style`, `import_style`, `batch_auto_edit`, `set_lang`, `wb`, `set_raw_mode`, `auto_cutout`, `cutout_models`, `select_class`, `select_text`, `sam_click`, `sam_reset`, `refine_mask`, `decontaminate_edges`, `inpaint_mask`, `crop`, `rotate`, `flip`, `resize`, `add_text`, `layer_*`, `undo`, `redo`, `compare`, `clipping`, `split`, `tab`, `zoom`, `screenshot`, `export`, `quit`.
-
-## Known Limitations
-- **RAW proprietary compression**: `rawler 0.8.0` supports 738+ cameras including Canon `.CR3`, Nikon Z6/Z7/Z8/Z9, Sony α7 IV/R V, Fujifilm X-T3–T5/X100VI compressed `.RAF`, OM-1, and Panasonic S5/GH6. Proprietary compressed variants not yet decoded (e.g. Nikon Z 8 `HE`/`HE*` 8-bit) automatically fall back to the full-resolution embedded camera JPEG (`8256×5504`) with an explicit status-bar notice.
-- **LGPL-2.1 notice**: `FocalRAW` source is MIT; the `rawler` dependency is licensed under LGPL-2.1.
-- **Auto subject cutout**: Requires optional ONNX model files (`birefnet_lite.onnx`, or `isnet-general-use.onnx` + `mobile_sam_encoder.onnx` + `focalraw_decoder_v4.onnx`) placed in `$FOCALRAW_MODELS_DIR`, `<exe_dir>/models/`, or `~/.image_editor_data/models/`. Without models, `auto_cutout` falls back to fast K-Means border-color matting (`~42–113 ms`), which excels on clean/product backgrounds but has softer edges on complex scenes. Native-resolution `fast_guided_filter` in `focalraw_v4` can use substantial RAM on very large (e.g. 90 MP) images.
-- **High-frequency `1:1` sharpening**: Preview uses a `1400 px` working buffer (`MAE 1.06–1.60` on dense pine needles vs full-res export).
-- **Display server / OS**: Real-device GUI verified on Linux X11 + OpenGL (`glow`) and Windows 11 (Build `26300`, OpenGL `glow`). Physical macOS GUI launch is untested (see Supported OS table above).
 
 ## License
 [MIT](LICENSE)

@@ -3,6 +3,7 @@
 *.tmp
 screenshot_*.png
 *.jpg
+!docs/*.jpg
 *.jpeg
 *.NEF
 *.nef
