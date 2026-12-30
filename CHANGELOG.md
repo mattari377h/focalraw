@@ -2,6 +2,9 @@
 
 ## Unreleased (`main`)
 ### Added & Hardened
+- **User-Remappable Keyboard Shortcuts (`keymap.rs`)**:
+  - In-app **`キー設定` / `Keys`** modal covering 26 actions across `Global`, `Culling`, and `Editor` scopes (up to 3 bindings per action, Ctrl/Shift/Alt support, dynamic button labels reflecting active keys, conflict detection + 1-click Swap, per-action & full reset).
+  - Atomic `0600` persistence at `~/.image_editor_data/keymap.json` with `.bak` and `.corrupt.bak` overwrite lock (merges newly added actions automatically).
 - **Fast Non-Destructive Culling / Selection Mode (`C`)**:
   - Pick (`P`/`↑`), Reject (`X`/`↓`/`Del`), Unrated (`U`/`Bksp`), navigation (`←`/`→`/`A`/`D`/`Space`), auto-advance (`N`), 100% zoom (`Z`), virtual folders (`1`–`9`) with atomic `0600` UTF-8 path-list export, and `Enter` jump directly into the editor — without moving or copying original images.
   - Progressive `<=64 KB` EXIF header scan (`DateTimeOriginal`/`DateTimeDigitized`/`DateTime`) with `OffsetTimeOriginal`/`OffsetTimeDigitized`/`OffsetTime` (`0x9011`/`0x9012`/`0x9010`) UTC offset normalization, sorting (`Name`, `ChronoAsc`, `ChronoDesc`), and start-date filtering.

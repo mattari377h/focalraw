@@ -89,6 +89,8 @@ Live GUI recording (`ISNet 1024` / `De-halo` / `CLIPSeg` text select / `SegForme
 
 ## Keyboard Shortcuts
 
+Customizable in-app via **`キー設定` / `Keys`** (persisted atomically at `~/.image_editor_data/keymap.json` with conflict detection, 1-click swap, and up to 3 bindings per action; corrupt files are backed up and protected).
+
 | Key | Action |
 | --- | --- |
 | `Ctrl+O` / `Ctrl+E` | Open file / Export |

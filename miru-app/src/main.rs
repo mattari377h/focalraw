@@ -2,6 +2,7 @@ mod app;
 mod bridge;
 mod culler;
 mod i18n;
+mod keymap;
 mod mcp;
 mod updater;
 mod widgets;

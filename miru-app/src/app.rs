@@ -1,6 +1,7 @@
 use crate::bridge::{AgentBridge, BridgeRequest};
 use crate::culler::{DirScanHandle, FastPreviewCache, PreviewHit, ScanEvent};
 use crate::i18n::Lang;
+use crate::keymap::{KeyAction, KeyCombo, KeyConflict, KeyScope, Keymap};
 use crate::updater::{
     check_latest_release, is_safe_release_url, UpdateCheckOutcome, RELEASES_PAGE_URL,
 };
@@ -9,8 +10,8 @@ use crate::widgets::{
     BG_BASE, BG_PANEL, BG_WIDGET, BORDER, TEXT, TEXT_MUTED,
 };
 use egui::{
-    Color32, ColorImage, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, TextureHandle,
-    TextureOptions, Vec2,
+    Color32, ColorImage, Key, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions,
+    Vec2,
 };
 use image::RgbaImage;
 use miru_core::culling::{
@@ -173,6 +174,13 @@ pub struct MiruPhotoApp {
     cull_start_input: String,
     cull_start_ts: Option<i64>,
     dir_scan: Option<DirScanHandle>,
+
+    // User-remappable keybindings (~/.image_editor_data/keymap.json)
+    keymap: Keymap,
+    keymap_open: bool,
+    keymap_capturing: Option<(KeyAction, usize)>,
+    keymap_pending_conflict: Option<(KeyAction, usize, KeyCombo, KeyConflict)>,
+    keymap_msg: Option<String>,
 }
 
 impl MiruPhotoApp {
@@ -200,16 +208,22 @@ impl MiruPhotoApp {
 
         let (saved_favs, saved_raw, saved_q, saved_lang) = load_prefs();
         let (cull_catalog, cull_warn) = CullCatalog::load_default();
+        let (keymap, km_warn) = Keymap::load_default();
         let cull_cache = FastPreviewCache::new(cc.egui_ctx.clone());
         let lang = lang_override
             .as_deref()
             .map(Lang::from_code)
             .unwrap_or(saved_lang);
-        let init_status = if let Some(w) = cull_warn {
-            format!("⚠ {w}  |  {bridge_info}")
+        let warns: Vec<String> = [cull_warn, km_warn].into_iter().flatten().collect();
+        let init_status = if !warns.is_empty() {
+            format!("⚠ {}  |  {bridge_info}", warns.join(" / "))
         } else {
             format!(
-                "準備完了  |  {bridge_info}  |  C: 選別  F: 集中  S: 分割比較  \\: 比較  0/1: 表示倍率"
+                "準備完了  |  {bridge_info}  |  {}: 選別  {}: 集中  {}: 分割比較  {}: 比較",
+                keymap.primary_label(KeyAction::ToggleCull),
+                keymap.primary_label(KeyAction::EditFocusToggle),
+                keymap.primary_label(KeyAction::EditSplitToggle),
+                keymap.primary_label(KeyAction::EditCompareOriginal),
             )
         };
         let mut app = Self {
@@ -297,6 +311,11 @@ impl MiruPhotoApp {
             cull_start_input: String::new(),
             cull_start_ts: None,
             dir_scan: None,
+            keymap,
+            keymap_open: false,
+            keymap_capturing: None,
+            keymap_pending_conflict: None,
+            keymap_msg: None,
         };
 
         // Load CLI startup paths immediately
@@ -2104,11 +2123,14 @@ impl MiruPhotoApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.keymap_open && self.keymap_capturing.is_some() {
+            return;
+        }
         if ctx.wants_keyboard_input() {
             return;
         }
-        // Global Cull Mode toggle [C]
-        let toggle_cull = ctx.input(|i| i.key_pressed(Key::C) && !i.modifiers.any());
+        // Global Cull Mode toggle
+        let toggle_cull = ctx.input(|i| self.keymap.matches(KeyAction::ToggleCull, i));
         if toggle_cull {
             self.enter_or_exit_cull_mode(ctx);
             return;
@@ -2120,40 +2142,27 @@ impl MiruPhotoApp {
             let mut open_edit = false;
             let mut exit_cull = false;
             let mut folder_slot: Option<usize> = None;
+            let km = &self.keymap;
             ctx.input(|i| {
-                if i.key_pressed(Key::Escape) {
+                if km.matches(KeyAction::CullExit, i) {
                     exit_cull = true;
-                } else if i.key_pressed(Key::F) && !i.modifiers.any() {
+                } else if km.matches(KeyAction::CullFocusToggle, i) {
                     self.focus_mode = !self.focus_mode;
-                } else if i.key_pressed(Key::Enter) && !i.modifiers.any() {
+                } else if km.matches(KeyAction::CullOpenEditor, i) {
                     open_edit = true;
-                } else if (i.key_pressed(Key::P) || i.key_pressed(Key::ArrowUp))
-                    && !i.modifiers.any()
-                {
+                } else if km.matches(KeyAction::CullPick, i) {
                     action_status = Some(CullStatus::Pick);
-                } else if (i.key_pressed(Key::X)
-                    || i.key_pressed(Key::ArrowDown)
-                    || i.key_pressed(Key::Delete))
-                    && !i.modifiers.any()
-                {
+                } else if km.matches(KeyAction::CullReject, i) {
                     action_status = Some(CullStatus::Reject);
-                } else if (i.key_pressed(Key::U) || i.key_pressed(Key::Backspace))
-                    && !i.modifiers.any()
-                {
+                } else if km.matches(KeyAction::CullUnrated, i) {
                     action_status = Some(CullStatus::Unrated);
-                } else if (i.key_pressed(Key::ArrowRight)
-                    || i.key_pressed(Key::D)
-                    || i.key_pressed(Key::Space))
-                    && !i.modifiers.any()
-                {
+                } else if km.matches(KeyAction::CullNext, i) {
                     nav_delta = 1;
-                } else if (i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::A))
-                    && !i.modifiers.any()
-                {
+                } else if km.matches(KeyAction::CullPrev, i) {
                     nav_delta = -1;
-                } else if i.key_pressed(Key::N) && !i.modifiers.any() {
+                } else if km.matches(KeyAction::CullAutoAdvance, i) {
                     toggle_auto = true;
-                } else if i.key_pressed(Key::Z) && !i.modifiers.any() {
+                } else if km.matches(KeyAction::CullZoomToggle, i) {
                     self.cull_zoom_100 = !self.cull_zoom_100;
                 } else if !i.modifiers.any() {
                     for (slot, k) in [
@@ -2207,41 +2216,43 @@ impl MiruPhotoApp {
         }
         let mut do_open = false;
         let mut do_export = false;
+        let km = &self.keymap;
         ctx.input(|i| {
-            if i.key_pressed(Key::Z) && i.modifiers.matches_logically(Modifiers::COMMAND) {
+            if km.matches(KeyAction::EditUndo, i) {
                 self.doc.undo();
             }
-            if (i.key_pressed(Key::Y) && i.modifiers.matches_logically(Modifiers::COMMAND))
-                || (i.key_pressed(Key::Z) && i.modifiers.ctrl && i.modifiers.shift)
-            {
+            if km.matches(KeyAction::EditRedo, i) {
                 self.doc.redo();
             }
-            if i.key_pressed(Key::O) && i.modifiers.matches_logically(Modifiers::COMMAND) {
+            if km.matches(KeyAction::EditOpen, i) {
                 do_open = true;
             }
-            if i.key_pressed(Key::E) && i.modifiers.matches_logically(Modifiers::COMMAND) {
+            if km.matches(KeyAction::EditExport, i) {
                 do_export = true;
             }
-            if i.key_pressed(Key::F) && !i.modifiers.any() {
+            if km.matches(KeyAction::EditFocusToggle, i) {
                 self.focus_mode = !self.focus_mode;
             }
-            if i.key_pressed(Key::S) && !i.modifiers.any() {
+            if km.matches(KeyAction::EditSplitToggle, i) {
                 self.split_mode = !self.split_mode;
                 if self.split_mode {
                     self.show_original = false;
                     self.orig_tex = None;
                 }
             }
-            if i.key_pressed(Key::J) && !i.modifiers.any() {
+            if km.matches(KeyAction::EditClippingToggle, i) {
                 self.show_clipping = !self.show_clipping;
             }
-            if i.key_pressed(Key::C) && i.modifiers.ctrl && i.modifiers.shift {
+            if km.matches(KeyAction::EditCopyAdj, i) {
                 if let Some(l) = self.doc.active_layer_ref() {
                     self.clipboard_adj = Some(l.adjustments.clone());
-                    self.status_msg = "調整設定をコピーしました (Ctrl+Shift+V で貼付)".into();
+                    self.status_msg = format!(
+                        "調整設定をコピーしました ({} で貼付)",
+                        km.primary_label(KeyAction::EditPasteAdj)
+                    );
                 }
             }
-            if i.key_pressed(Key::V) && i.modifiers.ctrl && i.modifiers.shift {
+            if km.matches(KeyAction::EditPasteAdj, i) {
                 if let Some(cp) = self.clipboard_adj.clone() {
                     self.doc.push_undo();
                     if let Some(l) = self.doc.active_layer_mut() {
@@ -2252,10 +2263,10 @@ impl MiruPhotoApp {
                     self.status_msg = "調整設定を貼り付けました".into();
                 }
             }
-            if i.key_pressed(Key::Backslash) {
+            if km.matches(KeyAction::EditCompareOriginal, i) {
                 self.show_original = !self.show_original;
             }
-            if i.key_pressed(Key::R) && !i.modifiers.any() && !self.doc.layers.is_empty() {
+            if km.matches(KeyAction::EditResetAdj, i) && !self.doc.layers.is_empty() {
                 self.doc.push_undo();
                 if let Some(l) = self.doc.active_layer_mut() {
                     l.adjustments = Adjustments::default();
@@ -2263,19 +2274,22 @@ impl MiruPhotoApp {
                 }
                 self.active_preset = ColorPreset::Original;
                 self.doc.invalidate_composite();
-                self.status_msg = "調整をリセットしました (Ctrl+Zで復元)".into();
+                self.status_msg = format!(
+                    "調整をリセットしました ({} で復元)",
+                    km.primary_label(KeyAction::EditUndo)
+                );
             }
-            if i.key_pressed(Key::OpenBracket) && !i.modifiers.any() {
+            if km.matches(KeyAction::EditBrushSmaller, i) {
                 self.brush_size = (self.brush_size - 4.0).max(2.0);
             }
-            if i.key_pressed(Key::CloseBracket) && !i.modifiers.any() {
+            if km.matches(KeyAction::EditBrushLarger, i) {
                 self.brush_size = (self.brush_size + 4.0).min(160.0);
             }
-            if i.key_pressed(Key::Num0) && !i.modifiers.any() {
+            if km.matches(KeyAction::EditZoomFit, i) {
                 self.user_zoomed = false;
                 self.pan = Vec2::ZERO;
             }
-            if i.key_pressed(Key::Num1) && !i.modifiers.any() {
+            if km.matches(KeyAction::EditZoom100, i) {
                 self.user_zoomed = true;
                 self.zoom = 1.0;
                 self.pan = Vec2::ZERO;
@@ -2559,16 +2573,20 @@ impl eframe::App for MiruPhotoApp {
                             self.orig_tex = None;
                         }
                     }
+                    let cull_lbl = format!(
+                        "{} [{}]",
+                        self.lang.t("選別", "Cull"),
+                        self.keymap.primary_label(KeyAction::ToggleCull)
+                    );
                     let cull_btn = egui::Button::new(
-                        RichText::new(self.lang.t("選別 [C]", "Cull [C]"))
-                            .color(if self.cull_mode { BG_BASE } else { TEXT }),
+                        RichText::new(cull_lbl).color(if self.cull_mode { BG_BASE } else { TEXT }),
                     )
                     .fill(if self.cull_mode { ACCENT } else { BG_WIDGET });
                     if ui
                         .add(cull_btn)
                         .on_hover_text(self.lang.t(
-                            "高速プレビュー選別モード（採用 P / 不採用 X / 仮想フォルダ 1-9）[C]",
-                            "Fast-preview culling mode (Pick P / Reject X / Virtual Folders 1-9) [C]",
+                            "高速プレビュー選別モード（キー割当は「キー設定」で変更可）",
+                            "Fast-preview culling mode (customize keys via Keys button)",
                         ))
                         .clicked()
                     {
@@ -2656,6 +2674,24 @@ impl eframe::App for MiruPhotoApp {
                                 Lang::Ja
                             };
                             self.save_prefs_now();
+                        }
+                        let keys_btn = egui::Button::new(
+                            RichText::new(self.lang.t("キー設定", "Keys"))
+                                .color(if self.keymap_open { BG_BASE } else { TEXT })
+                                .small(),
+                        )
+                        .fill(if self.keymap_open { ACCENT } else { BG_WIDGET });
+                        if ui
+                            .add(keys_btn)
+                            .on_hover_text(self.lang.t(
+                                "ショートカットキーを自由に割り当て（~/.image_editor_data/keymap.json）",
+                                "Customize keyboard shortcuts (~/.image_editor_data/keymap.json)",
+                            ))
+                            .clicked()
+                        {
+                            self.keymap_open = !self.keymap_open;
+                            self.keymap_capturing = None;
+                            self.keymap_pending_conflict = None;
                         }
                         if let Some((ref ver, ref url)) = self.update_available.clone() {
                             let lbl = if self.lang == Lang::En {
@@ -3347,10 +3383,323 @@ impl eframe::App for MiruPhotoApp {
                     self.ui_canvas(ui, ctx);
                 }
             });
+
+        self.ui_keymap_window(ctx);
     }
 }
 
 impl MiruPhotoApp {
+    fn ui_keymap_window(&mut self, ctx: &egui::Context) {
+        if !self.keymap_open {
+            return;
+        }
+        let en = self.lang == Lang::En;
+        // Handle active key capture before rendering buttons
+        if let Some((cap_action, cap_slot)) = self.keymap_capturing {
+            let captured = ctx.input(KeyCombo::capture_from_input);
+            if let Some(combo) = captured {
+                if combo.key == crate::keymap::KeyName::Escape
+                    && !combo.ctrl
+                    && !combo.shift
+                    && !combo.alt
+                    && cap_action != KeyAction::CullExit
+                {
+                    self.keymap_capturing = None;
+                    self.keymap_msg = Some(if en {
+                        "Canceled key capture.".into()
+                    } else {
+                        "キー入力をキャンセルしました。".into()
+                    });
+                } else {
+                    match self.keymap.set_slot(cap_action, cap_slot, combo) {
+                        Ok(()) => {
+                            self.keymap_capturing = None;
+                            self.keymap_pending_conflict = None;
+                            self.keymap_msg = match self.keymap.save_default() {
+                                Ok(()) => Some(if en {
+                                    format!(
+                                        "Bound {} -> {}",
+                                        cap_action.label(true),
+                                        combo.display_label()
+                                    )
+                                } else {
+                                    format!(
+                                        "「{}」を [{}] に割り当てました",
+                                        cap_action.label(false),
+                                        combo.display_label()
+                                    )
+                                }),
+                                Err(e) => Some(format!("⚠ {e}")),
+                            };
+                        }
+                        Err(conflict) => {
+                            self.keymap_capturing = None;
+                            self.keymap_pending_conflict =
+                                Some((cap_action, cap_slot, combo, conflict.clone()));
+                            self.keymap_msg = Some(if en {
+                                format!(
+                                    "Conflict: [{}] is already assigned to {}",
+                                    combo.display_label(),
+                                    conflict.action.label(true)
+                                )
+                            } else {
+                                format!(
+                                    "重複: [{}] は「{}」に割当済みです",
+                                    combo.display_label(),
+                                    conflict.action.label(false)
+                                )
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut open = self.keymap_open;
+        let mut close_clicked = false;
+        let mut save_now = false;
+        egui::Window::new(self.lang.t("キー割り当て設定", "Keyboard Shortcuts"))
+            .open(&mut open)
+            .resizable(true)
+            .default_width(600.0)
+            .default_height(540.0)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                if self.keymap.load_failed_corrupt {
+                    egui::Frame::NONE
+                        .fill(Color32::from_rgb(0x3a, 0x20, 0x20))
+                        .corner_radius(4.0)
+                        .inner_margin(8.0)
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(self.lang.t(
+                                    "⚠ 破損した keymap.json を退避し上書き保護中です。「既定に全リセット」で復旧保存できます。",
+                                    "⚠ Corrupt keymap.json was backed up & locked. Click Reset All to unlock saving.",
+                                ))
+                                .color(Color32::from_rgb(0xf0, 0x90, 0x90))
+                                .small(),
+                            );
+                        });
+                    ui.add_space(4.0);
+                }
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(self.lang.t(
+                            "キーの枠をクリックしてから新しいキーを押してください（最大3個まで登録可）。",
+                            "Click a key badge and press any key (up to 3 bindings per action).",
+                        ))
+                        .color(TEXT_MUTED)
+                        .small(),
+                    );
+                });
+
+                if let Some((act, slot, combo, conf)) = self.keymap_pending_conflict.clone() {
+                    ui.add_space(4.0);
+                    egui::Frame::NONE
+                        .fill(Color32::from_rgb(0x33, 0x2b, 0x18))
+                        .stroke(Stroke::new(1.0_f32, ACCENT))
+                        .corner_radius(4.0)
+                        .inner_margin(8.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(if en {
+                                        format!(
+                                            "[{}] conflicts with {}",
+                                            combo.display_label(),
+                                            conf.action.label(true)
+                                        )
+                                    } else {
+                                        format!(
+                                            "[{}] は「{}」と重複",
+                                            combo.display_label(),
+                                            conf.action.label(false)
+                                        )
+                                    })
+                                    .color(ACCENT)
+                                    .small(),
+                                );
+                                if ui.small_button(self.lang.t("入れ替え", "Swap")).clicked() {
+                                    self.keymap.swap_with_conflict(act, slot, combo, &conf);
+                                    self.keymap_pending_conflict = None;
+                                    self.keymap_msg = Some(
+                                        self.lang
+                                            .t("キーを入れ替えました", "Swapped keybindings.")
+                                            .into(),
+                                    );
+                                    save_now = true;
+                                }
+                                if ui.small_button(self.lang.t("取消", "Cancel")).clicked() {
+                                    self.keymap_pending_conflict = None;
+                                }
+                            });
+                        });
+                } else if let Some(ref msg) = self.keymap_msg {
+                    ui.label(RichText::new(msg).color(ACCENT).small());
+                }
+
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt("keymap_scroll")
+                    .max_height(390.0)
+                    .show(ui, |ui| {
+                        for scope in [KeyScope::Global, KeyScope::Cull, KeyScope::Editor] {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(scope.label(en))
+                                    .color(ACCENT)
+                                    .strong()
+                                    .small(),
+                            );
+                            ui.separator();
+                            for action in KeyAction::ALL {
+                                if action.scope() != scope {
+                                    continue;
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [185.0, 22.0],
+                                        egui::Label::new(
+                                            RichText::new(action.label(en)).color(TEXT).small(),
+                                        )
+                                        .truncate(),
+                                    );
+                                    let keys = self.keymap.keys(action).to_vec();
+                                    for (slot, combo) in keys.iter().enumerate() {
+                                        let capturing =
+                                            self.keymap_capturing == Some((action, slot));
+                                        let lbl = if capturing {
+                                            self.lang.t("入力待ち...", "Press key...").into()
+                                        } else {
+                                            combo.display_label()
+                                        };
+                                        let btn = egui::Button::new(
+                                            RichText::new(lbl)
+                                                .color(if capturing { BG_BASE } else { TEXT })
+                                                .small(),
+                                        )
+                                        .fill(if capturing { ACCENT } else { BG_WIDGET })
+                                        .min_size(Vec2::new(68.0, 22.0));
+                                        if ui.add(btn).clicked() {
+                                            self.keymap_capturing = if capturing {
+                                                None
+                                            } else {
+                                                Some((action, slot))
+                                            };
+                                            self.keymap_pending_conflict = None;
+                                        }
+                                        if keys.len() > 1
+                                            && ui
+                                                .small_button("×")
+                                                .on_hover_text(self.lang.t("削除", "Remove"))
+                                                .clicked()
+                                        {
+                                            self.keymap.remove_slot(action, slot);
+                                            self.keymap_capturing = None;
+                                            save_now = true;
+                                        }
+                                    }
+                                    if keys.len() < crate::keymap::MAX_KEYS_PER_ACTION {
+                                        let add_slot = keys.len();
+                                        let capturing =
+                                            self.keymap_capturing == Some((action, add_slot));
+                                        let add_btn = egui::Button::new(
+                                            RichText::new(if capturing {
+                                                self.lang.t("入力待ち...", "Press...")
+                                            } else {
+                                                "+"
+                                            })
+                                            .color(if capturing { BG_BASE } else { TEXT_MUTED })
+                                            .small(),
+                                        )
+                                        .fill(if capturing { ACCENT } else { BG_PANEL });
+                                        if ui
+                                            .add(add_btn)
+                                            .on_hover_text(
+                                                self.lang.t("別キーを追加", "Add alternate key"),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.keymap_capturing = if capturing {
+                                                None
+                                            } else {
+                                                Some((action, add_slot))
+                                            };
+                                            self.keymap_pending_conflict = None;
+                                        }
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .small_button("↺")
+                                                .on_hover_text(self.lang.t(
+                                                    "この操作を既定に戻す",
+                                                    "Reset to default",
+                                                ))
+                                                .clicked()
+                                            {
+                                                self.keymap.reset_action(action);
+                                                self.keymap_capturing = None;
+                                                self.keymap_pending_conflict = None;
+                                                save_now = true;
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                            if scope == KeyScope::Cull {
+                                ui.label(
+                                    RichText::new(self.lang.t(
+                                        "※ [1]〜[9] は仮想フォルダの参照登録/解除（固定）",
+                                        "※ [1]–[9] toggle virtual folder slots 1–9 (fixed)",
+                                    ))
+                                    .color(TEXT_MUTED)
+                                    .small(),
+                                );
+                            }
+                        }
+                    });
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(self.lang.t("既定に全リセット", "Reset All Defaults"))
+                        .clicked()
+                    {
+                        self.keymap.reset_all_and_unlock();
+                        self.keymap_capturing = None;
+                        self.keymap_pending_conflict = None;
+                        self.keymap_msg = Some(
+                            self.lang
+                                .t("すべてのキーを既定値へ戻しました", "All shortcuts reset.")
+                                .into(),
+                        );
+                        save_now = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(self.lang.t("閉じる", "Close")).clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
+            });
+
+        if close_clicked {
+            open = false;
+        }
+
+        if save_now {
+            if let Err(e) = self.keymap.save_default() {
+                self.keymap_msg = Some(format!("⚠ {e}"));
+            }
+        }
+        if !open {
+            self.keymap_open = false;
+            self.keymap_capturing = None;
+        }
+    }
     fn ui_cull_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let en = self.lang == Lang::En;
         let vis = self.visible_cull_paths();
@@ -3429,17 +3778,30 @@ impl MiruPhotoApp {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .button(self.lang.t("閉じる [Esc]", "Exit [Esc]"))
+                            .button(format!(
+                                "{} [{}]",
+                                self.lang.t("閉じる", "Exit"),
+                                self.keymap.primary_label(KeyAction::CullExit)
+                            ))
                             .clicked()
                         {
                             self.cull_mode = false;
                         }
                         if ui
-                            .button(self.lang.t("編集で開く [Enter]", "Edit [Enter]"))
+                            .button(format!(
+                                "{} [{}]",
+                                self.lang.t("編集で開く", "Edit"),
+                                self.keymap.primary_label(KeyAction::CullOpenEditor)
+                            ))
                             .clicked()
                         {
                             self.cull_mode = false;
                             self.load_image_path(&active);
+                        }
+                        if ui.small_button(self.lang.t("キー設定", "Keys")).clicked() {
+                            self.keymap_open = !self.keymap_open;
+                            self.keymap_capturing = None;
+                            self.keymap_pending_conflict = None;
                         }
                         ui.label(
                             RichText::new(format!(
@@ -3535,16 +3897,27 @@ impl MiruPhotoApp {
             .inner_margin(egui::Margin::symmetric(12, 6))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button(self.lang.t("◀ 前へ [←]", "◀ Prev [←]")).clicked() {
+                    if ui
+                        .button(format!(
+                            "◀ {} [{}]",
+                            self.lang.t("前へ", "Prev"),
+                            self.keymap.primary_label(KeyAction::CullPrev)
+                        ))
+                        .clicked()
+                    {
                         pending_nav = -1;
                     }
                     let pick_on = st == CullStatus::Pick;
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(self.lang.t("採用 [P]", "Pick [P]"))
-                                    .color(if pick_on { BG_BASE } else { TEXT })
-                                    .strong(),
+                                RichText::new(format!(
+                                    "{} [{}]",
+                                    self.lang.t("採用", "Pick"),
+                                    self.keymap.primary_label(KeyAction::CullPick)
+                                ))
+                                .color(if pick_on { BG_BASE } else { TEXT })
+                                .strong(),
                             )
                             .fill(if pick_on {
                                 Color32::from_rgb(0x4d, 0xb8, 0x76)
@@ -3561,8 +3934,16 @@ impl MiruPhotoApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(self.lang.t("未選別 [U]", "Unrated [U]"))
-                                    .color(if un_on { BG_BASE } else { TEXT }),
+                                RichText::new(format!(
+                                    "{} [{}]",
+                                    self.lang.t("未選別", "Unrated"),
+                                    self.keymap.primary_label(KeyAction::CullUnrated)
+                                ))
+                                .color(if un_on {
+                                    BG_BASE
+                                } else {
+                                    TEXT
+                                }),
                             )
                             .fill(if un_on { TEXT_MUTED } else { BG_WIDGET })
                             .min_size(Vec2::new(96.0, 30.0)),
@@ -3575,9 +3956,13 @@ impl MiruPhotoApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(self.lang.t("不採用 [X]", "Reject [X]"))
-                                    .color(if rej_on { BG_BASE } else { TEXT })
-                                    .strong(),
+                                RichText::new(format!(
+                                    "{} [{}]",
+                                    self.lang.t("不採用", "Reject"),
+                                    self.keymap.primary_label(KeyAction::CullReject)
+                                ))
+                                .color(if rej_on { BG_BASE } else { TEXT })
+                                .strong(),
                             )
                             .fill(if rej_on {
                                 Color32::from_rgb(0xc9, 0x5a, 0x5a)
@@ -3590,23 +3975,35 @@ impl MiruPhotoApp {
                     {
                         pending_rate = Some(CullStatus::Reject);
                     }
-                    if ui.button(self.lang.t("次へ [→] ▶", "Next [→] ▶")).clicked() {
+                    if ui
+                        .button(format!(
+                            "{} [{}] ▶",
+                            self.lang.t("次へ", "Next"),
+                            self.keymap.primary_label(KeyAction::CullNext)
+                        ))
+                        .clicked()
+                    {
                         pending_nav = 1;
                     }
                     ui.separator();
                     let prev_auto = self.cull_catalog.auto_advance;
                     ui.checkbox(
                         &mut self.cull_catalog.auto_advance,
-                        self.lang.t("自動送り [N]", "Auto Next [N]"),
+                        format!(
+                            "{} [{}]",
+                            self.lang.t("自動送り", "Auto Next"),
+                            self.keymap.primary_label(KeyAction::CullAutoAdvance)
+                        ),
                     );
                     if self.cull_catalog.auto_advance != prev_auto {
                         self.mark_cull_dirty();
                     }
+                    let z_key = self.keymap.primary_label(KeyAction::CullZoomToggle);
                     if ui
                         .button(if self.cull_zoom_100 {
-                            self.lang.t("全体 [Z]", "Fit [Z]")
+                            format!("{} [{z_key}]", self.lang.t("全体", "Fit"))
                         } else {
-                            "100% [Z]"
+                            format!("100% [{z_key}]")
                         })
                         .clicked()
                     {
