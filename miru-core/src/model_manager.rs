@@ -304,6 +304,12 @@ impl Sha256 {
     }
 }
 
+pub fn sha256_bytes_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::default();
+    hasher.update(bytes);
+    hasher.finalize_hex()
+}
+
 pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
     let mut f = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let mut hasher = Sha256::default();

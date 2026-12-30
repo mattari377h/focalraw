@@ -47,6 +47,7 @@ pub enum KeyAction {
     CullPrev,
     CullAutoAdvance,
     CullZoomToggle,
+    CullGridToggle,
     CullOpenEditor,
     CullFocusToggle,
     CullExit,
@@ -69,7 +70,7 @@ pub enum KeyAction {
 }
 
 impl KeyAction {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::ToggleCull,
         Self::CullPick,
         Self::CullReject,
@@ -78,6 +79,7 @@ impl KeyAction {
         Self::CullPrev,
         Self::CullAutoAdvance,
         Self::CullZoomToggle,
+        Self::CullGridToggle,
         Self::CullOpenEditor,
         Self::CullFocusToggle,
         Self::CullExit,
@@ -108,6 +110,7 @@ impl KeyAction {
             | Self::CullPrev
             | Self::CullAutoAdvance
             | Self::CullZoomToggle
+            | Self::CullGridToggle
             | Self::CullOpenEditor
             | Self::CullFocusToggle
             | Self::CullExit => KeyScope::Cull,
@@ -147,6 +150,8 @@ impl KeyAction {
             (Self::CullAutoAdvance, true) => "Toggle Auto-Next",
             (Self::CullZoomToggle, false) => "100% / 全体ズーム",
             (Self::CullZoomToggle, true) => "Zoom 100% / Fit",
+            (Self::CullGridToggle, false) => "グリッド / 1枚切替",
+            (Self::CullGridToggle, true) => "Grid / Loupe View",
             (Self::CullOpenEditor, false) => "編集画面で開く",
             (Self::CullOpenEditor, true) => "Open in Editor",
             (Self::CullFocusToggle, false) => "フォーカス表示",
@@ -209,6 +214,7 @@ impl KeyAction {
             Self::CullPrev => vec![k(KeyName::ArrowLeft), k(KeyName::A)],
             Self::CullAutoAdvance => vec![k(KeyName::N)],
             Self::CullZoomToggle => vec![k(KeyName::Z)],
+            Self::CullGridToggle => vec![k(KeyName::G)],
             Self::CullOpenEditor => vec![k(KeyName::Enter)],
             Self::CullFocusToggle => vec![k(KeyName::F)],
             Self::CullExit => vec![k(KeyName::Escape)],

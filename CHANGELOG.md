@@ -2,6 +2,10 @@
 
 ## Unreleased (`main`)
 ### Added & Hardened
+- **Culling Grid View (`G`), Multi-Select & Local Cull AI Learner (`cull_ai.rs`)**:
+  - Added zoomable multi-column **Grid View (`G`, remappable)** with card-size slider (`120–320px`), `Shift`/`Ctrl+Click` range/multi-select, bulk Pick/Reject/Unrated/Virtual Folder actions, sharpness badge (`鮮`), virtual folder count badge, and double-click jump to Loupe view.
+  - Added pure-Rust **`cull_ai.rs`** (10 interpretable focus/exposure features + `dhash64` helper + adaptive L2 logistic learner with leave-one-out accuracy and `>=3` per class maturity guard). **`AI選別を学習` / `Train AI`** persists SHA-256-hashed labels atomically (`0600` + `.bak`/`.corrupt.bak` lock) to `~/.image_editor_data/cull_ai_profile.json` without storing raw paths or images; **`AI仮選別`** pre-sorts unrated photos only (`>=72%` / `<=28%`).
+  - Replaced missing-glyph `✎` rename button with `改` (`Ed`).
 - **User-Remappable Keyboard Shortcuts (`keymap.rs`)**:
   - In-app **`キー設定` / `Keys`** modal covering 26 actions across `Global`, `Culling`, and `Editor` scopes (up to 3 bindings per action, Ctrl/Shift/Alt support, dynamic button labels reflecting active keys, conflict detection + 1-click Swap, per-action & full reset).
   - Atomic `0600` persistence at `~/.image_editor_data/keymap.json` with `.bak` and `.corrupt.bak` overwrite lock (merges newly added actions automatically).
