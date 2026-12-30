@@ -19,12 +19,12 @@ No Python runtime. No cloud upload. No telemetry. **Japanese & English (`JA / EN
 
 [**GitHub Releases (`v1.2.2` Pre-release)**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.2) — **GitHub ログイン不要・単層アーカイブで展開してすぐ使えます。**
 
-| OS | CPU | Download File | Notes | Status |
-| --- | --- | --- | --- | --- |
-| **Windows 10 / 11** | `x86_64` | [`FocalRAW-v1.2.2-windows-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-windows-x86_64.zip) | Single binary + `.ico` | CI build |
-| **Linux** (X11 / OpenGL) | `x86_64` | [`FocalRAW-v1.2.2-linux-x86_64.tar.gz`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-linux-x86_64.tar.gz) | `.desktop` + `S2` icon | CI build |
-| **macOS 11.0+** (Apple Silicon) | `arm64` | [`FocalRAW-v1.2.2-macos-arm64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-macos-arm64.zip) | ORT `1.19.2`, `minos=11.0` | CI build (GUI untested) |
-| **macOS 11.0+** (Intel) | `x86_64` | [`FocalRAW-v1.2.2-macos-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-macos-x86_64.zip) | ORT `1.19.2`, `minos=11.0` | CI build (GUI untested) |
+| OS | CPU | Download File | Size | Status |
+| --- | --- | --- | ---: | --- |
+| **Windows 10 / 11** | `x86_64` | [`FocalRAW-v1.2.2-windows-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-windows-x86_64.zip) | 17.8 MB | PE32+ x86-64 + `S2` `.ico` (CI verified) |
+| **Linux** (X11 / OpenGL) | `x86_64` | [`FocalRAW-v1.2.2-linux-x86_64.tar.gz`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-linux-x86_64.tar.gz) | 22.7 MB | `--version` OK + `.desktop` / `S2` `.png` |
+| **macOS 11.0+** (Apple Silicon) | `arm64` | [`FocalRAW-v1.2.2-macos-arm64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-macos-arm64.zip) | 17.3 MB | `minos=11.0`, ORT `1.19.2`, `--version` OK (GUI untested) |
+| **macOS 11.0+** (Intel) | `x86_64` | [`FocalRAW-v1.2.2-macos-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-macos-x86_64.zip) | 19.8 MB | `x86_64`, `minos=11.0`, ORT `1.19.2`, Rosetta `--version` OK (GUI untested) |
 
 > Checksums: [`SHA256SUMS.txt`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/SHA256SUMS.txt) · 32-bit `x86` is not supported.
 
