@@ -1,4 +1,5 @@
 use crate::bridge::{AgentBridge, BridgeRequest};
+use crate::culler::{DirScanHandle, FastPreviewCache, PreviewHit, ScanEvent};
 use crate::i18n::Lang;
 use crate::updater::{
     check_latest_release, is_safe_release_url, UpdateCheckOutcome, RELEASES_PAGE_URL,
@@ -12,6 +13,11 @@ use egui::{
     TextureOptions, Vec2,
 };
 use image::RgbaImage;
+use miru_core::culling::{
+    cmp_order, compute_nav_target, compute_post_rate_target, fast_capture_timestamp,
+    format_timestamp, matches_status_filter, parse_start_filter, passes_start_filter, CullCatalog,
+    CullFilter, CullStatus, SortOrder,
+};
 use miru_core::export::export_document_with_quality;
 use miru_core::model::{Adjustments, BlendMode, CurveChannel, Document, Layer, RawMode};
 use miru_core::neural_cutout::{
@@ -69,6 +75,8 @@ struct ThumbItem {
     path: PathBuf,
     name: String,
     texture: Option<TextureHandle>,
+    capture_ts: i64,
+    ts_is_exif: bool,
 }
 
 pub struct MiruPhotoApp {
@@ -149,6 +157,22 @@ pub struct MiruPhotoApp {
     update_rx: Option<Receiver<UpdateCheckOutcome>>,
     update_checking: bool,
     update_available: Option<(String, String)>,
+
+    // Culling (Pick / Reject + non-destructive virtual folders + fast prefetch)
+    cull_catalog: CullCatalog,
+    cull_mode: bool,
+    cull_filter: CullFilter,
+    cull_active_path: Option<PathBuf>,
+    cull_cache: FastPreviewCache,
+    cull_zoom_100: bool,
+    cull_dirty_at: Option<Instant>,
+    cull_new_folder_name: String,
+    cull_editing_folder_id: Option<String>,
+    cull_editing_folder_name: String,
+    cull_confirm_delete_folder: Option<String>,
+    cull_start_input: String,
+    cull_start_ts: Option<i64>,
+    dir_scan: Option<DirScanHandle>,
 }
 
 impl MiruPhotoApp {
@@ -175,10 +199,19 @@ impl MiruPhotoApp {
             .unwrap_or_else(|| "AI Bridge: off".into());
 
         let (saved_favs, saved_raw, saved_q, saved_lang) = load_prefs();
+        let (cull_catalog, cull_warn) = CullCatalog::load_default();
+        let cull_cache = FastPreviewCache::new(cc.egui_ctx.clone());
         let lang = lang_override
             .as_deref()
             .map(Lang::from_code)
             .unwrap_or(saved_lang);
+        let init_status = if let Some(w) = cull_warn {
+            format!("⚠ {w}  |  {bridge_info}")
+        } else {
+            format!(
+                "準備完了  |  {bridge_info}  |  C: 選別  F: 集中  S: 分割比較  \\: 比較  0/1: 表示倍率"
+            )
+        };
         let mut app = Self {
             username,
             lang,
@@ -244,14 +277,26 @@ impl MiruPhotoApp {
             resize_w: 1920,
             resize_h: 1280,
 
-            status_msg: format!(
-                "準備完了  |  {bridge_info}  |  F: 集中  S: 分割比較  \\: 比較  0/1: 表示倍率"
-            ),
+            status_msg: init_status,
             bridge,
             pending_shot_reply: None,
             update_rx: None,
             update_checking: false,
             update_available: None,
+            cull_catalog,
+            cull_mode: false,
+            cull_filter: CullFilter::All,
+            cull_active_path: None,
+            cull_cache,
+            cull_zoom_100: false,
+            cull_dirty_at: None,
+            cull_new_folder_name: String::new(),
+            cull_editing_folder_id: None,
+            cull_editing_folder_name: String::new(),
+            cull_confirm_delete_folder: None,
+            cull_start_input: String::new(),
+            cull_start_ts: None,
+            dir_scan: None,
         };
 
         // Load CLI startup paths immediately
@@ -265,14 +310,26 @@ impl MiruPhotoApp {
         }
         if !files.is_empty() {
             app.add_paths(files.clone(), &cc.egui_ctx);
+            app.cull_active_path = Some(files[0].clone());
             app.load_image_path(&files[0]);
         }
         app
     }
 
     fn add_paths(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
+        let entries: Vec<(PathBuf, i64, bool)> = paths
+            .into_iter()
+            .map(|p| {
+                let (ts, is_exif) = fast_capture_timestamp(&p);
+                (p, ts, is_exif)
+            })
+            .collect();
+        self.add_paths_with_ts(entries, ctx);
+    }
+
+    fn add_paths_with_ts(&mut self, entries: Vec<(PathBuf, i64, bool)>, ctx: &egui::Context) {
         let mut new_paths = Vec::new();
-        for p in paths {
+        for (p, capture_ts, ts_is_exif) in entries {
             if self.items.iter().any(|it| it.path == p) {
                 continue;
             }
@@ -285,10 +342,13 @@ impl MiruPhotoApp {
                 path: p.clone(),
                 name,
                 texture: None,
+                capture_ts,
+                ts_is_exif,
             });
             new_paths.push(p);
         }
         if !new_paths.is_empty() {
+            self.resort_items();
             let tx = self.thumb_tx.clone();
             let ctx_c = ctx.clone();
             thread::spawn(move || {
@@ -299,6 +359,320 @@ impl MiruPhotoApp {
                     }
                 }
             });
+        }
+    }
+
+    fn resort_items(&mut self) {
+        let order = self.cull_catalog.sort_order;
+        self.items
+            .sort_by(|a, b| cmp_order(order, &a.name, a.capture_ts, &b.name, b.capture_ts));
+    }
+
+    fn recompute_start_ts(&mut self) {
+        let end_of_day = self.cull_catalog.sort_order == SortOrder::ChronoDesc;
+        self.cull_start_ts = parse_start_filter(&self.cull_start_input, end_of_day);
+    }
+
+    fn start_progressive_folder(&mut self, dir: PathBuf, ctx: &egui::Context) {
+        self.items.clear();
+        self.cull_active_path = None;
+        self.dir_scan = Some(DirScanHandle::start(
+            dir.clone(),
+            self.cull_catalog.sort_order,
+            ctx.clone(),
+        ));
+        self.status_msg = format!(
+            "{}: {} ({})",
+            self.lang.t("順次読込開始", "Streaming folder"),
+            dir.display(),
+            self.cull_catalog.sort_order.label(self.lang == Lang::En)
+        );
+    }
+
+    fn drain_dir_scan(&mut self, ctx: &egui::Context) {
+        let mut batches = Vec::new();
+        let mut done_val = None;
+        let mut total_val = None;
+        let mut finished = false;
+        if let Some(ref mut scan) = self.dir_scan {
+            while let Ok(ev) = scan.rx.try_recv() {
+                match ev {
+                    ScanEvent::Batch {
+                        entries,
+                        done,
+                        total,
+                    } => {
+                        done_val = Some(done);
+                        total_val = Some(total);
+                        batches.push(entries);
+                    }
+                    ScanEvent::Finished { total } => {
+                        total_val = Some(total);
+                        done_val = Some(total);
+                        finished = true;
+                    }
+                }
+            }
+            if let Some(d) = done_val {
+                scan.done = d;
+            }
+            if let Some(t) = total_val {
+                scan.total = t;
+            }
+            if finished {
+                scan.finished = true;
+            }
+        }
+        let mut added_any = false;
+        for b in batches {
+            let tuples = b
+                .into_iter()
+                .map(|e| (e.path, e.ts_secs, e.is_exif))
+                .collect();
+            self.add_paths_with_ts(tuples, ctx);
+            added_any = true;
+        }
+        if added_any {
+            let vis = self.visible_cull_paths();
+            if self.cull_active_path.is_none() {
+                if let Some(first) = vis.first().cloned() {
+                    self.cull_active_path = Some(first.clone());
+                    let _ = self.cull_cache.request(ctx, &vis, &first);
+                    if !self.cull_mode && self.doc.layers.is_empty() {
+                        self.load_image_path(&first);
+                    }
+                }
+            } else if let Some(cur) = self.cull_active_path.clone() {
+                self.cull_cache.set_window(&vis, &cur);
+            }
+        }
+        if finished {
+            let count = self.items.len();
+            self.status_msg = format!(
+                "{}: {count} {}",
+                self.lang.t("読込完了", "Loaded"),
+                self.lang.t("枚", "photos")
+            );
+            self.dir_scan = None;
+        }
+    }
+
+    fn mark_cull_dirty(&mut self) {
+        self.cull_dirty_at = Some(Instant::now());
+    }
+
+    fn flush_cull_catalog(&mut self, force: bool) {
+        let should_save = match self.cull_dirty_at {
+            Some(t) => force || t.elapsed().as_millis() >= 300,
+            None => false,
+        };
+        if should_save {
+            self.cull_dirty_at = None;
+            if let Err(e) = self.cull_catalog.save_default() {
+                self.status_msg = format!(
+                    "{}: {e}",
+                    self.lang
+                        .t("選別カタログ保存エラー", "Cull catalog save error")
+                );
+            }
+        }
+    }
+
+    fn visible_cull_paths(&self) -> Vec<PathBuf> {
+        let order = self.cull_catalog.sort_order;
+        let start_ts = self.cull_start_ts;
+        if let CullFilter::Folder(ref fid) = self.cull_filter {
+            return self
+                .cull_catalog
+                .folder(fid)
+                .map(|f| {
+                    f.paths
+                        .iter()
+                        .filter(|p| !self.only_favorites || self.favorites.contains(*p))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        self.items
+            .iter()
+            .filter(|it| {
+                (!self.only_favorites || self.favorites.contains(&it.path))
+                    && passes_start_filter(it.capture_ts, order, start_ts)
+                    && matches_status_filter(
+                        &self.cull_filter,
+                        self.cull_catalog.status_of(&it.path),
+                    )
+            })
+            .map(|it| it.path.clone())
+            .collect()
+    }
+
+    fn switch_cull_to(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let changed = self.cull_active_path.as_ref() != Some(&path);
+        self.cull_active_path = Some(path.clone());
+        if changed {
+            self.cull_zoom_100 = false;
+        }
+        let vis = self.visible_cull_paths();
+        let hit = self.cull_cache.request(ctx, &vis, &path);
+        if changed {
+            if let PreviewHit::Gpu(_, ms) = hit {
+                self.cull_cache.record_gpu_hit(ms);
+            }
+        }
+    }
+
+    fn nav_cull(&mut self, delta: isize, ctx: &egui::Context) {
+        let vis = self.visible_cull_paths();
+        let Some(cur) = self
+            .cull_active_path
+            .clone()
+            .or_else(|| vis.first().cloned())
+        else {
+            return;
+        };
+        if let Some(target) = compute_nav_target(&vis, &cur, delta) {
+            self.switch_cull_to(target, ctx);
+        }
+    }
+
+    fn apply_cull_status(&mut self, status: CullStatus, ctx: &egui::Context) {
+        let cur = self
+            .cull_active_path
+            .clone()
+            .or_else(|| self.doc.source_path.as_ref().map(PathBuf::from));
+        let Some(cur) = cur else {
+            return;
+        };
+        let vis = self.visible_cull_paths();
+        let will_leave = !matches_status_filter(&self.cull_filter, status);
+        let at_last = vis.last().is_some_and(|p| p == &cur);
+        let next_target =
+            compute_post_rate_target(&vis, &cur, will_leave, self.cull_catalog.auto_advance);
+
+        self.cull_catalog.set_status(&cur, status);
+        self.mark_cull_dirty();
+
+        let en = self.lang == Lang::En;
+        let fname = cur.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let tail = if self.cull_mode && self.cull_catalog.auto_advance && at_last && !will_leave {
+            if en {
+                " (end)"
+            } else {
+                "（末尾）"
+            }
+        } else {
+            ""
+        };
+        self.status_msg = format!("[{}] {fname}{tail}", status.label(en));
+
+        if self.cull_mode {
+            if let Some(t) = next_target {
+                self.switch_cull_to(t, ctx);
+            } else {
+                self.cull_active_path = None;
+            }
+        }
+    }
+
+    fn open_virtual_folder(&mut self, folder_id: &str, ctx: &egui::Context) {
+        let Some(folder) = self.cull_catalog.folder(folder_id).cloned() else {
+            return;
+        };
+        self.cull_filter = CullFilter::Folder(folder_id.to_string());
+        let existing_paths: Vec<PathBuf> = folder
+            .paths
+            .iter()
+            .filter(|p| p.is_file() && !self.items.iter().any(|it| &it.path == *p))
+            .cloned()
+            .collect();
+        if !existing_paths.is_empty() {
+            self.add_paths(existing_paths, ctx);
+        }
+        if let Some(first) = folder.paths.first().cloned() {
+            self.cull_mode = true;
+            self.switch_cull_to(first, ctx);
+        } else {
+            self.cull_active_path = None;
+        }
+        self.status_msg = format!(
+            "{}: {} ({})",
+            self.lang.t("仮想フォルダ呼出", "Opened virtual folder"),
+            folder.name,
+            folder.paths.len()
+        );
+    }
+
+    fn toggle_cull_folder_slot(&mut self, slot_0idx: usize, ctx: &egui::Context) {
+        let Some(folder_id) = self
+            .cull_catalog
+            .folders
+            .get(slot_0idx)
+            .map(|f| f.id.clone())
+        else {
+            return;
+        };
+        let Some(folder_name) = self.cull_catalog.folder(&folder_id).map(|f| f.name.clone()) else {
+            return;
+        };
+        let Some(cur) = self
+            .cull_active_path
+            .clone()
+            .or_else(|| self.doc.source_path.as_ref().map(PathBuf::from))
+        else {
+            return;
+        };
+        if let Some(added) = self.cull_catalog.toggle_in_folder(&folder_id, &cur) {
+            self.mark_cull_dirty();
+            let en = self.lang == Lang::En;
+            let verb = match (added, en) {
+                (true, false) => "追加",
+                (true, true) => "Added to",
+                (false, false) => "解除",
+                (false, true) => "Removed from",
+            };
+            self.status_msg = format!(
+                "{verb}: [{folder_name}] {}",
+                cur.file_name().and_then(|s| s.to_str()).unwrap_or("")
+            );
+            if !added && self.cull_filter == CullFilter::Folder(folder_id) {
+                let vis = self.visible_cull_paths();
+                if let Some(first) = vis.first().cloned() {
+                    self.switch_cull_to(first, ctx);
+                } else {
+                    self.cull_active_path = None;
+                }
+            }
+        }
+    }
+
+    fn enter_or_exit_cull_mode(&mut self, ctx: &egui::Context) {
+        self.cull_mode = !self.cull_mode;
+        if self.cull_mode {
+            let vis = self.visible_cull_paths();
+            let target = self
+                .cull_active_path
+                .clone()
+                .filter(|p| vis.iter().any(|v| v == p))
+                .or_else(|| {
+                    self.doc
+                        .source_path
+                        .as_ref()
+                        .map(PathBuf::from)
+                        .filter(|p| vis.iter().any(|v| v == p))
+                })
+                .or_else(|| vis.first().cloned());
+            if let Some(t) = target {
+                self.switch_cull_to(t, ctx);
+            }
+            self.status_msg = self
+                .lang
+                .t(
+                    "選別モード: P/↑=採用  X/↓=不採用  U=未選別  ←/→=移動  N=自動送り  1-9=フォルダ  Enter=編集",
+                    "Cull Mode: P/↑=Pick  X/↓=Reject  U=Unrated  ←/→=Nav  N=Auto-Next  1-9=Folder  Enter=Edit",
+                )
+                .into();
         }
     }
 
@@ -517,6 +891,9 @@ impl MiruPhotoApp {
     }
 
     fn build_state_json(&self) -> Value {
+        let counts = self
+            .cull_catalog
+            .counts_for(self.items.iter().map(|it| it.path.as_path()));
         let layers: Vec<Value> = self
             .doc
             .layers
@@ -561,6 +938,16 @@ impl MiruPhotoApp {
             "undo_depth": self.doc.undo_stack.len(),
             "redo_depth": self.doc.redo_stack.len(),
             "lang": self.lang.code(),
+            "cull_mode": self.cull_mode,
+            "cull_filter": self.cull_filter.as_api_str(),
+            "cull_auto_advance": self.cull_catalog.auto_advance,
+            "cull_counts": {
+                "total": counts.total,
+                "unrated": counts.unrated,
+                "pick": counts.pick,
+                "reject": counts.reject,
+            },
+            "cull_folders": self.cull_catalog.folders.len(),
         })
     }
 
@@ -1720,6 +2107,104 @@ impl MiruPhotoApp {
         if ctx.wants_keyboard_input() {
             return;
         }
+        // Global Cull Mode toggle [C]
+        let toggle_cull = ctx.input(|i| i.key_pressed(Key::C) && !i.modifiers.any());
+        if toggle_cull {
+            self.enter_or_exit_cull_mode(ctx);
+            return;
+        }
+        if self.cull_mode {
+            let mut action_status: Option<CullStatus> = None;
+            let mut nav_delta: isize = 0;
+            let mut toggle_auto = false;
+            let mut open_edit = false;
+            let mut exit_cull = false;
+            let mut folder_slot: Option<usize> = None;
+            ctx.input(|i| {
+                if i.key_pressed(Key::Escape) {
+                    exit_cull = true;
+                } else if i.key_pressed(Key::F) && !i.modifiers.any() {
+                    self.focus_mode = !self.focus_mode;
+                } else if i.key_pressed(Key::Enter) && !i.modifiers.any() {
+                    open_edit = true;
+                } else if (i.key_pressed(Key::P) || i.key_pressed(Key::ArrowUp))
+                    && !i.modifiers.any()
+                {
+                    action_status = Some(CullStatus::Pick);
+                } else if (i.key_pressed(Key::X)
+                    || i.key_pressed(Key::ArrowDown)
+                    || i.key_pressed(Key::Delete))
+                    && !i.modifiers.any()
+                {
+                    action_status = Some(CullStatus::Reject);
+                } else if (i.key_pressed(Key::U) || i.key_pressed(Key::Backspace))
+                    && !i.modifiers.any()
+                {
+                    action_status = Some(CullStatus::Unrated);
+                } else if (i.key_pressed(Key::ArrowRight)
+                    || i.key_pressed(Key::D)
+                    || i.key_pressed(Key::Space))
+                    && !i.modifiers.any()
+                {
+                    nav_delta = 1;
+                } else if (i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::A))
+                    && !i.modifiers.any()
+                {
+                    nav_delta = -1;
+                } else if i.key_pressed(Key::N) && !i.modifiers.any() {
+                    toggle_auto = true;
+                } else if i.key_pressed(Key::Z) && !i.modifiers.any() {
+                    self.cull_zoom_100 = !self.cull_zoom_100;
+                } else if !i.modifiers.any() {
+                    for (slot, k) in [
+                        Key::Num1,
+                        Key::Num2,
+                        Key::Num3,
+                        Key::Num4,
+                        Key::Num5,
+                        Key::Num6,
+                        Key::Num7,
+                        Key::Num8,
+                        Key::Num9,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if i.key_pressed(k) {
+                            folder_slot = Some(slot);
+                            break;
+                        }
+                    }
+                }
+            });
+            if exit_cull {
+                self.cull_mode = false;
+            } else if open_edit {
+                if let Some(p) = self.cull_active_path.clone() {
+                    self.cull_mode = false;
+                    self.load_image_path(&p);
+                }
+            } else if toggle_auto {
+                self.cull_catalog.auto_advance = !self.cull_catalog.auto_advance;
+                self.mark_cull_dirty();
+                self.status_msg = format!(
+                    "{}: {}",
+                    self.lang.t("自動送り", "Auto-advance"),
+                    if self.cull_catalog.auto_advance {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
+                );
+            } else if let Some(st) = action_status {
+                self.apply_cull_status(st, ctx);
+            } else if nav_delta != 0 {
+                self.nav_cull(nav_delta, ctx);
+            } else if let Some(slot) = folder_slot {
+                self.toggle_cull_folder_slot(slot, ctx);
+            }
+            return;
+        }
         let mut do_open = false;
         let mut do_export = false;
         ctx.input(|i| {
@@ -1876,7 +2361,16 @@ impl MiruPhotoApp {
 }
 
 impl eframe::App for MiruPhotoApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_cull_catalog(true);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Drain progressive folder timestamp scanner & fast preview prefetch cache
+        self.drain_dir_scan(ctx);
+        self.cull_cache.drain_ready(ctx);
+        self.flush_cull_catalog(false);
+
         // Drain background thumbnails
         while let Ok((p, rgba)) = self.thumb_rx.try_recv() {
             let (w, h) = rgba.dimensions();
@@ -1950,7 +2444,9 @@ impl eframe::App for MiruPhotoApp {
         self.handle_dropped_files(ctx);
         self.poll_bridge(ctx);
         self.handle_shortcuts(ctx);
-        self.ensure_canvas_texture(ctx);
+        if !self.cull_mode {
+            self.ensure_canvas_texture(ctx);
+        }
 
         // Top menu & toolbar
         egui::TopBottomPanel::top("top_bar")
@@ -1968,11 +2464,7 @@ impl eframe::App for MiruPhotoApp {
                         .clicked()
                     {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                            let files = collect_images_in_dir(&dir);
-                            if !files.is_empty() {
-                                self.add_paths(files.clone(), ctx);
-                                self.load_image_path(&files[0]);
-                            }
+                            self.start_progressive_folder(dir, ctx);
                         }
                     }
                     if ui
@@ -2066,6 +2558,21 @@ impl eframe::App for MiruPhotoApp {
                             self.show_original = false;
                             self.orig_tex = None;
                         }
+                    }
+                    let cull_btn = egui::Button::new(
+                        RichText::new(self.lang.t("選別 [C]", "Cull [C]"))
+                            .color(if self.cull_mode { BG_BASE } else { TEXT }),
+                    )
+                    .fill(if self.cull_mode { ACCENT } else { BG_WIDGET });
+                    if ui
+                        .add(cull_btn)
+                        .on_hover_text(self.lang.t(
+                            "高速プレビュー選別モード（採用 P / 不採用 X / 仮想フォルダ 1-9）[C]",
+                            "Fast-preview culling mode (Pick P / Reject X / Virtual Folders 1-9) [C]",
+                        ))
+                        .clicked()
+                    {
+                        self.enter_or_exit_cull_mode(ctx);
                     }
                     if ui.button(self.lang.t("一括書出", "Batch Export")).clicked()
                         && !self.items.is_empty()
@@ -2229,84 +2736,532 @@ impl eframe::App for MiruPhotoApp {
                 });
             });
 
-        // Left thumbnail browser
+        // Left thumbnail browser + sort + status filter + virtual folders
         if !self.focus_mode {
             egui::SidePanel::left("left_browser")
-                .default_width(220.0)
-                .min_width(160.0)
+                .default_width(252.0)
+                .min_width(180.0)
                 .frame(
                     egui::Frame::NONE
                         .fill(BG_PANEL)
                         .inner_margin(egui::Margin::same(8)),
                 )
                 .show(ctx, |ui| {
+                    let en = self.lang == Lang::En;
+                    // Progressive scan indicator
+                    if let Some(ref scan) = self.dir_scan {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {}/{} ({})",
+                                self.lang.t("順次読込中", "Scanning"),
+                                scan.done,
+                                scan.total,
+                                self.lang.t("読めた順から選別可", "cull now")
+                            ))
+                            .color(ACCENT)
+                            .small(),
+                        );
+                    }
+
+                    // Sort order (Name / Chrono Asc / Chrono Desc)
+                    ui.horizontal(|ui| {
+                        let mut new_order = None;
+                        for ord in SortOrder::ALL {
+                            let active = self.cull_catalog.sort_order == ord;
+                            let btn = egui::Button::new(
+                                RichText::new(ord.label(en))
+                                    .color(if active { BG_BASE } else { TEXT })
+                                    .small(),
+                            )
+                            .fill(if active {
+                                ACCENT
+                            } else {
+                                BG_WIDGET
+                            });
+                            if ui.add(btn).clicked() {
+                                new_order = Some(ord);
+                            }
+                        }
+                        if let Some(ord) = new_order {
+                            if ord != self.cull_catalog.sort_order {
+                                self.cull_catalog.sort_order = ord;
+                                self.mark_cull_dirty();
+                                self.recompute_start_ts();
+                                self.resort_items();
+                                let vis = self.visible_cull_paths();
+                                if let Some(cur) = self.cull_active_path.clone() {
+                                    self.cull_cache.set_window(&vis, &cur);
+                                }
+                            }
+                        }
+                    });
+
+                    // "Start from date/time" filter
+                    ui.horizontal(|ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.cull_start_input)
+                                .desired_width(118.0)
+                                .hint_text("YYYY-MM-DD"),
+                        );
+                        let enter_hit =
+                            resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if enter_hit || ui.small_button(self.lang.t("開始", "From")).clicked() {
+                            self.recompute_start_ts();
+                            let vis = self.visible_cull_paths();
+                            if let Some(first) = vis.first().cloned() {
+                                self.switch_cull_to(first, ctx);
+                            }
+                        }
+                        if !self.cull_start_input.is_empty()
+                            && ui
+                                .small_button("×")
+                                .on_hover_text(self.lang.t("解除", "Clear"))
+                                .clicked()
+                        {
+                            self.cull_start_input.clear();
+                            self.cull_start_ts = None;
+                        }
+                        if let Some(cur_p) = self.cull_active_path.clone() {
+                            if let Some(it) = self.items.iter().find(|x| x.path == cur_p) {
+                                if ui
+                                    .small_button(self.lang.t("ここ", "Here"))
+                                    .on_hover_text(self.lang.t(
+                                        "現在の写真の日時から開始",
+                                        "Start from active photo's timestamp",
+                                    ))
+                                    .clicked()
+                                {
+                                    self.cull_start_input = format_timestamp(it.capture_ts);
+                                    self.recompute_start_ts();
+                                }
+                            }
+                        }
+                    });
+                    if !self.cull_start_input.trim().is_empty() && self.cull_start_ts.is_none() {
+                        ui.label(
+                            RichText::new(self.lang.t(
+                                "形式: YYYY-MM-DD (または HH:MM)",
+                                "Format: YYYY-MM-DD [HH:MM]",
+                            ))
+                            .color(Color32::from_rgb(0xd4, 0x6b, 0x6b))
+                            .small(),
+                        );
+                    }
+
+                    // Status filter chips with live counts
+                    let counts = self
+                        .cull_catalog
+                        .counts_for(self.items.iter().map(|it| it.path.as_path()));
+                    ui.horizontal_wrapped(|ui| {
+                        for (flt, lbl, cnt) in [
+                            (CullFilter::All, self.lang.t("全", "All"), counts.total),
+                            (
+                                CullFilter::Unrated,
+                                self.lang.t("未", "New"),
+                                counts.unrated,
+                            ),
+                            (CullFilter::Pick, self.lang.t("採", "Pick"), counts.pick),
+                            (CullFilter::Reject, self.lang.t("不", "Rej"), counts.reject),
+                        ] {
+                            let active = self.cull_filter == flt;
+                            let btn = egui::Button::new(
+                                RichText::new(format!("{lbl} {cnt}"))
+                                    .color(if active { BG_BASE } else { TEXT })
+                                    .small(),
+                            )
+                            .fill(if active {
+                                ACCENT
+                            } else {
+                                BG_WIDGET
+                            });
+                            if ui.add(btn).clicked() {
+                                self.cull_filter = flt;
+                                let vis = self.visible_cull_paths();
+                                if self.cull_mode {
+                                    if let Some(first) = vis.first().cloned() {
+                                        self.switch_cull_to(first, ctx);
+                                    } else {
+                                        self.cull_active_path = None;
+                                    }
+                                }
+                            }
+                        }
+                    });
+
+                    // Virtual folders (hyperlink-style references; originals never move)
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(self.lang.t("仮想フォルダ", "Virtual Folders"))
+                                .color(ACCENT)
+                                .small()
+                                .strong(),
+                        );
+                        ui.label(
+                            RichText::new(self.lang.t("(元画像移動なし)", "(links only)"))
+                                .color(TEXT_MUTED)
+                                .small(),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.cull_new_folder_name)
+                                .desired_width(155.0)
+                                .hint_text(self.lang.t("新規フォルダ名", "New folder name")),
+                        );
+                        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if (enter || ui.small_button("+").clicked())
+                            && !self.cull_new_folder_name.trim().is_empty()
+                        {
+                            let raw = self.cull_new_folder_name.clone();
+                            match self.cull_catalog.create_folder(&raw) {
+                                Ok(_) => {
+                                    self.cull_new_folder_name.clear();
+                                    self.mark_cull_dirty();
+                                    self.flush_cull_catalog(true);
+                                }
+                                Err(e) => self.status_msg = e,
+                            }
+                        }
+                    });
+
+                    let folder_snapshot = self.cull_catalog.folders.clone();
+                    let active_for_folder = self
+                        .cull_active_path
+                        .clone()
+                        .or_else(|| self.doc.source_path.as_ref().map(PathBuf::from));
+                    let mut open_folder_id: Option<String> = None;
+                    let mut toggle_folder: Option<(String, PathBuf)> = None;
+                    let mut bulk_pick_folder: Option<String> = None;
+                    let mut export_folder: Option<(String, String)> = None;
+                    let mut delete_folder_id: Option<String> = None;
+
+                    for (idx, f) in folder_snapshot.iter().enumerate() {
+                        let is_open =
+                            matches!(self.cull_filter, CullFilter::Folder(ref id) if id == &f.id);
+                        let contains_cur = active_for_folder
+                            .as_ref()
+                            .is_some_and(|p| f.paths.iter().any(|x| x == p));
+                        let slot_badge = if idx < 9 {
+                            format!("[{}] ", idx + 1)
+                        } else {
+                            String::new()
+                        };
+                        ui.horizontal(|ui| {
+                            if self.cull_editing_folder_id.as_deref() == Some(f.id.as_str()) {
+                                let r = ui.add(
+                                    egui::TextEdit::singleline(&mut self.cull_editing_folder_name)
+                                        .desired_width(110.0),
+                                );
+                                if (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+                                    || ui.small_button("OK").clicked()
+                                {
+                                    let _ = self.cull_catalog.rename_folder(
+                                        &f.id,
+                                        &self.cull_editing_folder_name.clone(),
+                                    );
+                                    self.cull_editing_folder_id = None;
+                                    self.mark_cull_dirty();
+                                    self.flush_cull_catalog(true);
+                                }
+                            } else {
+                                let lbl = format!("{slot_badge}{} ({})", f.name, f.paths.len());
+                                if ui
+                                    .selectable_label(
+                                        is_open,
+                                        RichText::new(lbl)
+                                            .color(if is_open { ACCENT } else { TEXT })
+                                            .small(),
+                                    )
+                                    .on_hover_text(self.lang.t(
+                                        "クリックで参照写真一覧を呼び出し",
+                                        "Click to recall referenced photos",
+                                    ))
+                                    .clicked()
+                                {
+                                    open_folder_id = Some(f.id.clone());
+                                }
+                                if let Some(ref cur) = active_for_folder {
+                                    if ui
+                                        .small_button(if contains_cur { "✓" } else { "+" })
+                                        .on_hover_text(self.lang.t(
+                                            "表示中の写真を追加/解除",
+                                            "Add/remove current photo",
+                                        ))
+                                        .clicked()
+                                    {
+                                        toggle_folder = Some((f.id.clone(), cur.clone()));
+                                    }
+                                }
+                                if ui
+                                    .small_button(self.lang.t("採→", "P+"))
+                                    .on_hover_text(self.lang.t(
+                                        "採用中の写真を一括参照追加",
+                                        "Bulk-add all Picked photos as references",
+                                    ))
+                                    .clicked()
+                                {
+                                    bulk_pick_folder = Some(f.id.clone());
+                                }
+                                if ui
+                                    .small_button("txt")
+                                    .on_hover_text(self.lang.t(
+                                        "元画像パス一覧(.txt)を書き出し",
+                                        "Export referenced path list (.txt)",
+                                    ))
+                                    .clicked()
+                                {
+                                    export_folder = Some((f.id.clone(), f.name.clone()));
+                                }
+                                if ui
+                                    .small_button("✎")
+                                    .on_hover_text(self.lang.t("名前変更", "Rename"))
+                                    .clicked()
+                                {
+                                    self.cull_editing_folder_id = Some(f.id.clone());
+                                    self.cull_editing_folder_name = f.name.clone();
+                                }
+                                let armed = self.cull_confirm_delete_folder.as_deref()
+                                    == Some(f.id.as_str());
+                                if ui
+                                    .small_button(if armed {
+                                        RichText::new("削除?")
+                                            .color(Color32::from_rgb(0xe0, 0x6b, 0x6b))
+                                    } else {
+                                        RichText::new("×").color(TEXT_MUTED)
+                                    })
+                                    .on_hover_text(self.lang.t(
+                                        "仮想フォルダのみ削除（元画像は削除しません）",
+                                        "Delete virtual folder only (originals untouched)",
+                                    ))
+                                    .clicked()
+                                {
+                                    if armed {
+                                        delete_folder_id = Some(f.id.clone());
+                                        self.cull_confirm_delete_folder = None;
+                                    } else {
+                                        self.cull_confirm_delete_folder = Some(f.id.clone());
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    if let Some(fid) = open_folder_id {
+                        self.open_virtual_folder(&fid, ctx);
+                    }
+                    if let Some((fid, p)) = toggle_folder {
+                        self.cull_catalog.toggle_in_folder(&fid, &p);
+                        self.mark_cull_dirty();
+                        self.flush_cull_catalog(true);
+                    }
+                    if let Some(fid) = bulk_pick_folder {
+                        let cands: Vec<PathBuf> =
+                            self.items.iter().map(|it| it.path.clone()).collect();
+                        let added = self.cull_catalog.add_picked_to_folder(&fid, &cands);
+                        self.mark_cull_dirty();
+                        self.flush_cull_catalog(true);
+                        self.status_msg = format!(
+                            "{}: +{added}",
+                            self.lang
+                                .t("採用写真をフォルダへ参照追加", "Added Picked references")
+                        );
+                    }
+                    if let Some((fid, fname)) = export_folder {
+                        if let Some(out) = rfd::FileDialog::new()
+                            .set_file_name(format!("{fname}_paths.txt"))
+                            .add_filter("Text list", &["txt"])
+                            .save_file()
+                        {
+                            match self.cull_catalog.export_folder_path_list(&fid, &out) {
+                                Ok(n) => {
+                                    self.status_msg = format!(
+                                        "{}: {n} → {}",
+                                        self.lang.t("パス一覧出力完了", "Exported path list"),
+                                        out.display()
+                                    );
+                                }
+                                Err(e) => self.status_msg = e,
+                            }
+                        }
+                    }
+                    if let Some(fid) = delete_folder_id {
+                        self.cull_catalog.delete_folder(&fid);
+                        if self.cull_filter == CullFilter::Folder(fid) {
+                            self.cull_filter = CullFilter::All;
+                        }
+                        self.mark_cull_dirty();
+                        self.flush_cull_catalog(true);
+                    }
+
+                    ui.separator();
                     ui.horizontal(|ui| {
                         ui.checkbox(
                             &mut self.only_favorites,
-                            self.lang.t("お気に入りのみ", "Favorites"),
+                            self.lang.t("★お気に入り", "★Favs"),
                         );
-                        if ui.button(self.lang.t("クリア", "Clear")).clicked() {
+                        if ui.small_button(self.lang.t("クリア", "Clear")).clicked() {
+                            self.dir_scan = None;
                             self.items.clear();
+                            self.cull_active_path = None;
                         }
                     });
                     ui.separator();
+
+                    let visible_paths = self.visible_cull_paths();
                     let mut load_target = None;
                     let mut fav_toggle = None;
+                    let mut rate_target: Option<(PathBuf, CullStatus)> = None;
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        for it in &self.items {
-                            let is_fav = self.favorites.contains(&it.path);
-                            if self.only_favorites && !is_fav {
-                                continue;
-                            }
-                            let selected = self.doc.source_path.as_deref()
-                                == Some(it.path.to_str().unwrap_or(""));
-                            let bg = if selected {
-                                Color32::from_rgb(0x2d, 0x29, 0x1e)
-                            } else if is_fav {
-                                Color32::from_rgb(0x25, 0x22, 0x19)
+                        for vp in &visible_paths {
+                            let is_fav = self.favorites.contains(vp);
+                            let st = self.cull_catalog.status_of(vp);
+                            let ready = self.cull_cache.is_ready(vp);
+                            let missing = !vp.exists();
+                            let selected = if self.cull_mode {
+                                self.cull_active_path.as_ref() == Some(vp)
                             } else {
-                                BG_WIDGET
+                                self.doc.source_path.as_deref() == Some(vp.to_str().unwrap_or(""))
+                            };
+                            let it_ref = self.items.iter().find(|x| &x.path == vp);
+                            let name = it_ref.map(|x| x.name.clone()).unwrap_or_else(|| {
+                                vp.file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("")
+                                    .to_string()
+                            });
+                            let bg = match st {
+                                CullStatus::Pick => Color32::from_rgb(0x1b, 0x2a, 0x21),
+                                CullStatus::Reject => Color32::from_rgb(0x2d, 0x1d, 0x1d),
+                                CullStatus::Unrated if selected => {
+                                    Color32::from_rgb(0x2d, 0x29, 0x1e)
+                                }
+                                CullStatus::Unrated if is_fav => {
+                                    Color32::from_rgb(0x25, 0x22, 0x19)
+                                }
+                                CullStatus::Unrated => BG_WIDGET,
+                            };
+                            let border_c = if selected {
+                                ACCENT
+                            } else {
+                                match st {
+                                    CullStatus::Pick => Color32::from_rgb(0x4d, 0xb8, 0x76),
+                                    CullStatus::Reject => Color32::from_rgb(0xc9, 0x5a, 0x5a),
+                                    CullStatus::Unrated => BORDER,
+                                }
                             };
                             let frame = egui::Frame::NONE
                                 .fill(bg)
-                                .stroke(Stroke::new(
-                                    1.0_f32,
-                                    if selected { ACCENT } else { BORDER },
-                                ))
+                                .stroke(Stroke::new(1.0_f32, border_c))
                                 .corner_radius(4.0)
-                                .inner_margin(6.0);
+                                .inner_margin(5.0);
                             frame.show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    if let Some(ref tex) = it.texture {
+                                    if let Some(tex) = it_ref.and_then(|x| x.texture.as_ref()) {
                                         let sz = tex.size_vec2();
-                                        let sc = 48.0 / sz.x.max(sz.y).max(1.0);
-                                        ui.image((tex.id(), sz * sc));
-                                    } else {
-                                        ui.allocate_space(Vec2::splat(48.0));
-                                    }
-                                    ui.vertical(|ui| {
-                                        let name_rt = RichText::new(&it.name).color(if selected {
-                                            ACCENT
-                                        } else {
-                                            TEXT
-                                        });
-                                        if ui.selectable_label(selected, name_rt).clicked() {
-                                            load_target = Some(it.path.clone());
-                                        }
+                                        let sc = 44.0 / sz.x.max(sz.y).max(1.0);
                                         if ui
-                                            .small_button(if is_fav {
-                                                "★ お気に入り"
-                                            } else {
-                                                "☆"
-                                            })
+                                            .add(
+                                                egui::ImageButton::new((tex.id(), sz * sc))
+                                                    .frame(false),
+                                            )
                                             .clicked()
                                         {
-                                            fav_toggle = Some(it.path.clone());
+                                            load_target = Some(vp.clone());
                                         }
+                                    } else {
+                                        ui.allocate_space(Vec2::splat(44.0));
+                                    }
+                                    ui.vertical(|ui| {
+                                        let ready_dot = if missing {
+                                            "!"
+                                        } else if ready {
+                                            "●"
+                                        } else {
+                                            "○"
+                                        };
+                                        let disp = format!("{ready_dot} {name}");
+                                        let name_rt = RichText::new(disp)
+                                            .color(if missing {
+                                                Color32::from_rgb(0xe0, 0x6b, 0x6b)
+                                            } else if selected {
+                                                ACCENT
+                                            } else {
+                                                TEXT
+                                            })
+                                            .small();
+                                        if ui.selectable_label(selected, name_rt).clicked() {
+                                            load_target = Some(vp.clone());
+                                        }
+                                        ui.horizontal(|ui| {
+                                            let p_on = st == CullStatus::Pick;
+                                            let r_on = st == CullStatus::Reject;
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(self.lang.t("採", "P"))
+                                                            .color(if p_on {
+                                                                BG_BASE
+                                                            } else {
+                                                                TEXT
+                                                            })
+                                                            .small(),
+                                                    )
+                                                    .fill(if p_on {
+                                                        Color32::from_rgb(0x4d, 0xb8, 0x76)
+                                                    } else {
+                                                        BG_PANEL
+                                                    }),
+                                                )
+                                                .clicked()
+                                            {
+                                                rate_target = Some((
+                                                    vp.clone(),
+                                                    if p_on {
+                                                        CullStatus::Unrated
+                                                    } else {
+                                                        CullStatus::Pick
+                                                    },
+                                                ));
+                                            }
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(self.lang.t("不", "X"))
+                                                            .color(if r_on {
+                                                                BG_BASE
+                                                            } else {
+                                                                TEXT
+                                                            })
+                                                            .small(),
+                                                    )
+                                                    .fill(if r_on {
+                                                        Color32::from_rgb(0xc9, 0x5a, 0x5a)
+                                                    } else {
+                                                        BG_PANEL
+                                                    }),
+                                                )
+                                                .clicked()
+                                            {
+                                                rate_target = Some((
+                                                    vp.clone(),
+                                                    if r_on {
+                                                        CullStatus::Unrated
+                                                    } else {
+                                                        CullStatus::Reject
+                                                    },
+                                                ));
+                                            }
+                                            if ui
+                                                .small_button(if is_fav { "★" } else { "☆" })
+                                                .clicked()
+                                            {
+                                                fav_toggle = Some(vp.clone());
+                                            }
+                                        });
                                     });
                                 });
                             });
-                            ui.add_space(4.0);
+                            ui.add_space(3.0);
                         }
                     });
                     if let Some(p) = fav_toggle {
@@ -2315,14 +3270,23 @@ impl eframe::App for MiruPhotoApp {
                         }
                         self.save_prefs_now();
                     }
+                    if let Some((p, st)) = rate_target {
+                        self.cull_catalog.set_status(&p, st);
+                        self.mark_cull_dirty();
+                    }
                     if let Some(p) = load_target {
-                        self.load_image_path(&p);
+                        if self.cull_mode {
+                            self.switch_cull_to(p, ctx);
+                        } else {
+                            self.cull_active_path = Some(p.clone());
+                            self.load_image_path(&p);
+                        }
                     }
                 });
         }
 
-        // Right panel: Layers + Magnifier + 3 Tabs
-        if !self.focus_mode {
+        // Right panel: Layers + Magnifier + 3 Tabs (hidden in Cull Mode for max canvas speed)
+        if !self.focus_mode && !self.cull_mode {
             egui::SidePanel::right("right_inspector")
                 .default_width(340.0)
                 .min_width(300.0)
@@ -2373,16 +3337,386 @@ impl eframe::App for MiruPhotoApp {
                 });
         }
 
-        // Center Canvas
+        // Center Canvas (instant Cull View vs Edit Canvas)
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(BG_BASE))
             .show(ctx, |ui| {
-                self.ui_canvas(ui, ctx);
+                if self.cull_mode {
+                    self.ui_cull_view(ui, ctx);
+                } else {
+                    self.ui_canvas(ui, ctx);
+                }
             });
     }
 }
 
 impl MiruPhotoApp {
+    fn ui_cull_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let en = self.lang == Lang::En;
+        let vis = self.visible_cull_paths();
+        let cur = self
+            .cull_active_path
+            .clone()
+            .filter(|p| vis.iter().any(|v| v == p))
+            .or_else(|| vis.first().cloned());
+        if self.cull_active_path != cur {
+            self.cull_active_path = cur.clone();
+        }
+        let Some(active) = cur else {
+            ui.centered_and_justified(|ui| {
+                ui.label(
+                    RichText::new(self.lang.t(
+                        "表示する写真がありません（フォルダを開くかフィルタを変更してください）",
+                        "No photos in current view (open a folder or adjust filters).",
+                    ))
+                    .color(TEXT_MUTED)
+                    .size(16.0),
+                );
+            });
+            return;
+        };
+
+        let idx = vis.iter().position(|p| p == &active).unwrap_or(0);
+        let st = self.cull_catalog.status_of(&active);
+        let hit = self.cull_cache.request(ctx, &vis, &active);
+        let it_ref = self.items.iter().find(|x| x.path == active);
+        let ts_label = it_ref
+            .map(|x| {
+                let tag = if x.ts_is_exif { "EXIF" } else { "mtime" };
+                format!("{} [{tag}]", format_timestamp(x.capture_ts))
+            })
+            .unwrap_or_default();
+        let thumb_fallback = it_ref.and_then(|x| x.texture.clone());
+        let missing = !active.exists();
+        let fname = active.file_name().and_then(|s| s.to_str()).unwrap_or("");
+
+        // Top HUD bar
+        egui::Frame::NONE
+            .fill(BG_PANEL)
+            .inner_margin(egui::Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} / {}", idx + 1, vis.len()))
+                            .color(ACCENT)
+                            .strong(),
+                    );
+                    ui.label(RichText::new(fname).color(TEXT).strong());
+                    if !ts_label.is_empty() {
+                        ui.label(RichText::new(ts_label).color(TEXT_MUTED).small());
+                    }
+                    let (st_col, st_fg) = match st {
+                        CullStatus::Pick => (Color32::from_rgb(0x4d, 0xb8, 0x76), BG_BASE),
+                        CullStatus::Reject => (Color32::from_rgb(0xc9, 0x5a, 0x5a), TEXT),
+                        CullStatus::Unrated => (BG_WIDGET, TEXT_MUTED),
+                    };
+                    egui::Frame::NONE
+                        .fill(st_col)
+                        .corner_radius(3.0)
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(st.label(en)).color(st_fg).small().strong());
+                        });
+                    if missing {
+                        ui.label(
+                            RichText::new(
+                                self.lang
+                                    .t("⚠ 元ファイルが見つかりません", "⚠ Original file missing"),
+                            )
+                            .color(Color32::from_rgb(0xe0, 0x6b, 0x6b))
+                            .small(),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .button(self.lang.t("閉じる [Esc]", "Exit [Esc]"))
+                            .clicked()
+                        {
+                            self.cull_mode = false;
+                        }
+                        if ui
+                            .button(self.lang.t("編集で開く [Enter]", "Edit [Enter]"))
+                            .clicked()
+                        {
+                            self.cull_mode = false;
+                            self.load_image_path(&active);
+                        }
+                        ui.label(
+                            RichText::new(format!(
+                                "{:.1} ms [{}]",
+                                self.cull_cache.last_switch_ms, self.cull_cache.last_source
+                            ))
+                            .color(if self.cull_cache.last_switch_ms < 10.0 {
+                                ACCENT
+                            } else {
+                                TEXT_MUTED
+                            })
+                            .small(),
+                        );
+                    });
+                });
+            });
+
+        // Reserve bottom space for tactile action bar + filmstrip
+        let bottom_reserve = 136.0;
+        let avail_h = (ui.available_height() - bottom_reserve).max(160.0);
+        let (canvas_rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), avail_h), Sense::hover());
+        let border_c = match st {
+            CullStatus::Pick => Color32::from_rgb(0x4d, 0xb8, 0x76),
+            CullStatus::Reject => Color32::from_rgb(0xc9, 0x5a, 0x5a),
+            CullStatus::Unrated => BORDER,
+        };
+        let painter = ui.painter_at(canvas_rect);
+        painter.rect_filled(canvas_rect, 0.0, BG_BASE);
+        let inner = canvas_rect.shrink(6.0);
+        painter.rect_stroke(
+            inner,
+            4.0,
+            Stroke::new(2.0_f32, border_c),
+            egui::StrokeKind::Inside,
+        );
+
+        let tex_opt: Option<(TextureHandle, bool)> = match hit {
+            PreviewHit::Gpu(t, _) | PreviewHit::Ram(t) => Some((t, false)),
+            PreviewHit::Pending => thumb_fallback.map(|t| (t, true)),
+        };
+
+        if let Some((tex, is_thumb)) = tex_opt {
+            let sz = tex.size_vec2();
+            let draw_sz = if self.cull_zoom_100 {
+                sz
+            } else {
+                let sc = ((inner.width() - 16.0).max(32.0) / sz.x.max(1.0))
+                    .min((inner.height() - 16.0).max(32.0) / sz.y.max(1.0));
+                sz * sc
+            };
+            let img_rect = Rect::from_center_size(inner.center(), draw_sz);
+            painter.image(
+                tex.id(),
+                img_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            if is_thumb {
+                painter.text(
+                    Pos2::new(inner.right() - 12.0, inner.top() + 18.0),
+                    egui::Align2::RIGHT_CENTER,
+                    self.lang.t("高速プレビュー展開中...", "Loading preview..."),
+                    egui::FontId::proportional(13.0),
+                    ACCENT,
+                );
+            }
+        } else if self.cull_cache.is_failed(&active) {
+            painter.text(
+                inner.center(),
+                egui::Align2::CENTER_CENTER,
+                self.lang
+                    .t("画像を読み込めませんでした", "Failed to decode preview"),
+                egui::FontId::proportional(15.0),
+                Color32::from_rgb(0xe0, 0x6b, 0x6b),
+            );
+        } else {
+            painter.text(
+                inner.center(),
+                egui::Align2::CENTER_CENTER,
+                self.lang.t("読込中...", "Loading..."),
+                egui::FontId::proportional(15.0),
+                TEXT_MUTED,
+            );
+        }
+
+        // Action bar (buttons + auto-advance + 1-9 folder chips)
+        let mut pending_rate: Option<CullStatus> = None;
+        let mut pending_nav: isize = 0;
+        let mut pending_slot: Option<usize> = None;
+        egui::Frame::NONE
+            .fill(BG_PANEL)
+            .inner_margin(egui::Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button(self.lang.t("◀ 前へ [←]", "◀ Prev [←]")).clicked() {
+                        pending_nav = -1;
+                    }
+                    let pick_on = st == CullStatus::Pick;
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(self.lang.t("採用 [P]", "Pick [P]"))
+                                    .color(if pick_on { BG_BASE } else { TEXT })
+                                    .strong(),
+                            )
+                            .fill(if pick_on {
+                                Color32::from_rgb(0x4d, 0xb8, 0x76)
+                            } else {
+                                BG_WIDGET
+                            })
+                            .min_size(Vec2::new(112.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        pending_rate = Some(CullStatus::Pick);
+                    }
+                    let un_on = st == CullStatus::Unrated;
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(self.lang.t("未選別 [U]", "Unrated [U]"))
+                                    .color(if un_on { BG_BASE } else { TEXT }),
+                            )
+                            .fill(if un_on { TEXT_MUTED } else { BG_WIDGET })
+                            .min_size(Vec2::new(96.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        pending_rate = Some(CullStatus::Unrated);
+                    }
+                    let rej_on = st == CullStatus::Reject;
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(self.lang.t("不採用 [X]", "Reject [X]"))
+                                    .color(if rej_on { BG_BASE } else { TEXT })
+                                    .strong(),
+                            )
+                            .fill(if rej_on {
+                                Color32::from_rgb(0xc9, 0x5a, 0x5a)
+                            } else {
+                                BG_WIDGET
+                            })
+                            .min_size(Vec2::new(112.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        pending_rate = Some(CullStatus::Reject);
+                    }
+                    if ui.button(self.lang.t("次へ [→] ▶", "Next [→] ▶")).clicked() {
+                        pending_nav = 1;
+                    }
+                    ui.separator();
+                    let prev_auto = self.cull_catalog.auto_advance;
+                    ui.checkbox(
+                        &mut self.cull_catalog.auto_advance,
+                        self.lang.t("自動送り [N]", "Auto Next [N]"),
+                    );
+                    if self.cull_catalog.auto_advance != prev_auto {
+                        self.mark_cull_dirty();
+                    }
+                    if ui
+                        .button(if self.cull_zoom_100 {
+                            self.lang.t("全体 [Z]", "Fit [Z]")
+                        } else {
+                            "100% [Z]"
+                        })
+                        .clicked()
+                    {
+                        self.cull_zoom_100 = !self.cull_zoom_100;
+                    }
+                });
+
+                // Quick virtual folder assignment chips (keys 1-9)
+                if !self.cull_catalog.folders.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(self.lang.t("参照フォルダ:", "Folders:"))
+                                .color(TEXT_MUTED)
+                                .small(),
+                        );
+                        for (slot, f) in self.cull_catalog.folders.iter().take(9).enumerate() {
+                            let inside = f.paths.iter().any(|p| p == &active);
+                            let txt = format!(
+                                "[{}] {}{}",
+                                slot + 1,
+                                if inside { "✓ " } else { "" },
+                                f.name
+                            );
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(txt)
+                                            .color(if inside { BG_BASE } else { TEXT })
+                                            .small(),
+                                    )
+                                    .fill(if inside {
+                                        ACCENT
+                                    } else {
+                                        BG_WIDGET
+                                    }),
+                                )
+                                .clicked()
+                            {
+                                pending_slot = Some(slot);
+                            }
+                        }
+                    });
+                }
+            });
+
+        // Compact windowed filmstrip around active index (fast even for 2,000+ photos)
+        let start = idx.saturating_sub(14);
+        let end = (idx + 15).min(vis.len());
+        let mut jump_to: Option<PathBuf> = None;
+        egui::ScrollArea::horizontal()
+            .id_salt("cull_filmstrip")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for vp in &vis[start..end] {
+                        let is_cur = vp == &active;
+                        let vst = self.cull_catalog.status_of(vp);
+                        let ReadyDot { col } =
+                            ReadyDot::from_state(self.cull_cache.is_ready(vp), vst);
+                        let frame = egui::Frame::NONE
+                            .fill(if is_cur {
+                                Color32::from_rgb(0x2d, 0x29, 0x1e)
+                            } else {
+                                BG_WIDGET
+                            })
+                            .stroke(Stroke::new(if is_cur { 2.0_f32 } else { 1.0_f32 }, col))
+                            .corner_radius(3.0)
+                            .inner_margin(3.0);
+                        frame.show(ui, |ui| {
+                            if let Some(tex) = self
+                                .items
+                                .iter()
+                                .find(|x| &x.path == vp)
+                                .and_then(|x| x.texture.as_ref())
+                            {
+                                let sz = tex.size_vec2();
+                                let sc = 48.0 / sz.x.max(sz.y).max(1.0);
+                                if ui
+                                    .add(egui::ImageButton::new((tex.id(), sz * sc)).frame(false))
+                                    .clicked()
+                                {
+                                    jump_to = Some(vp.clone());
+                                }
+                            } else {
+                                let label = vp
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("…")
+                                    .chars()
+                                    .take(6)
+                                    .collect::<String>();
+                                if ui.button(RichText::new(label).small()).clicked() {
+                                    jump_to = Some(vp.clone());
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+
+        if let Some(st_new) = pending_rate {
+            self.apply_cull_status(st_new, ctx);
+        } else if pending_nav != 0 {
+            self.nav_cull(pending_nav, ctx);
+        } else if let Some(slot) = pending_slot {
+            self.toggle_cull_folder_slot(slot, ctx);
+        } else if let Some(p) = jump_to {
+            self.switch_cull_to(p, ctx);
+        }
+    }
+
     fn ui_layers_section(&mut self, ui: &mut egui::Ui) {
         ui.label(
             RichText::new(self.lang.t("レイヤー", "Layers"))
@@ -3937,6 +5271,22 @@ impl MiruPhotoApp {
                 painter.rect_stroke(r, 0.0, st, egui::StrokeKind::Outside);
             }
         }
+    }
+}
+
+struct ReadyDot {
+    col: Color32,
+}
+
+impl ReadyDot {
+    fn from_state(ready: bool, st: CullStatus) -> Self {
+        let col = match st {
+            CullStatus::Pick => Color32::from_rgb(0x4d, 0xb8, 0x76),
+            CullStatus::Reject => Color32::from_rgb(0xc9, 0x5a, 0x5a),
+            CullStatus::Unrated if ready => ACCENT,
+            CullStatus::Unrated => BORDER,
+        };
+        Self { col }
     }
 }
 

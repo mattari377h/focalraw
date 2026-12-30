@@ -486,3 +486,108 @@ pub fn decode_thumbnail(path: &Path, max_edge: u32) -> Result<DynamicImage, Deco
     }
     Ok(decode_image_file(path, RawMode::CameraSrgb)?.thumbnail(max_edge, max_edge))
 }
+
+/// Fast preview extractor optimized for rapid culling (Pick / Reject browsing).
+/// - For TIFF-based RAW (NEF/ARW/CR2/DNG/ORF/RW2/PEF): single file read extracting the embedded
+///   camera JPEG directly, skipping `rawler` entirely when long edge >= 640px.
+/// - For container RAW (CR3/RAF): prefers `preview_image` before `full_image`.
+/// - Scales down with fast bilinear (`FilterType::Triangle`) **before** EXIF rotation to minimize
+///   memory bandwidth and GPU upload latency.
+pub fn decode_fast_preview(path: &Path, max_edge: u32) -> Result<DynamicImage, DecodeError> {
+    let max_edge = max_edge.max(64);
+    let scale_then_orient = |img: DynamicImage, ori: u16| -> DynamicImage {
+        let scaled = if img.width().max(img.height()) > max_edge {
+            img.resize(max_edge, max_edge, image::imageops::FilterType::Triangle)
+        } else {
+            img
+        };
+        apply_exif_orientation(scaled, ori)
+    };
+
+    const FAST_READ_LIMIT_BYTES: u64 = 96 * 1024 * 1024;
+    let file_len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+
+    if is_raw_path(path) {
+        if file_len <= FAST_READ_LIMIT_BYTES {
+            if let Ok(bytes) = fs::read(path) {
+                if let Some((img, ori)) = decode_raw_embedded_jpeg(&bytes) {
+                    if img.width().max(img.height()) >= 640 {
+                        return Ok(scale_then_orient(img, ori));
+                    }
+                }
+            }
+        }
+        if let Some((img, ori)) = decode_raw_preview_rawler_fast(path) {
+            return Ok(scale_then_orient(img, ori));
+        }
+        let img = decode_raw_rawler(path, false)?;
+        let scaled = if img.width().max(img.height()) > max_edge {
+            img.resize(max_edge, max_edge, image::imageops::FilterType::Triangle)
+        } else {
+            img
+        };
+        return Ok(scaled);
+    }
+
+    if file_len > FAST_READ_LIMIT_BYTES {
+        let reader = ImageReader::open(path)?.with_guessed_format()?;
+        let img = reader.decode()?;
+        return Ok(scale_then_orient(img, 1));
+    }
+    let bytes = fs::read(path)?;
+    let ori = jpeg_exif_orientation(&bytes);
+    let reader = ImageReader::new(Cursor::new(&bytes)).with_guessed_format()?;
+    let img = reader.decode()?;
+    Ok(scale_then_orient(img, ori))
+}
+
+fn decode_raw_preview_rawler_fast(path: &Path) -> Option<(DynamicImage, u16)> {
+    let path_buf = path.to_path_buf();
+    let res = catch_unwind(AssertUnwindSafe(move || {
+        let source = RawSource::new(&path_buf).ok()?;
+        let decoder = rawler::get_decoder(&source).ok()?;
+        let params = RawDecodeParams::default();
+        let ori = decoder
+            .raw_metadata(&source, &params)
+            .ok()
+            .and_then(|m| m.exif.orientation)
+            .unwrap_or(1);
+        let preview = decoder.preview_image(&source, &params).ok().flatten();
+        if let Some(p) = preview {
+            if p.width().max(p.height()) >= 640 {
+                return Some((p, ori));
+            }
+            if let Some(full) = decoder.full_image(&source, &params).ok().flatten() {
+                return Some((full, ori));
+            }
+            return Some((p, ori));
+        }
+        let full = decoder.full_image(&source, &params).ok().flatten();
+        let thumb = if full.is_none() {
+            decoder.thumbnail_image(&source, &params).ok().flatten()
+        } else {
+            None
+        };
+        full.or(thumb).map(|img| (img, ori))
+    }));
+    res.ok().flatten()
+}
+
+#[cfg(test)]
+mod fast_preview_tests {
+    use super::*;
+
+    #[test]
+    fn fast_preview_respects_max_edge() {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("test_samples/bench_24mp_landscape.png");
+        if !sample.is_file() {
+            return;
+        }
+        let img = decode_fast_preview(&sample, 1024).unwrap();
+        assert!(img.width().max(img.height()) <= 1024);
+        assert!(img.width().max(img.height()) >= 512);
+    }
+}

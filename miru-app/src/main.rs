@@ -1,5 +1,6 @@
 mod app;
 mod bridge;
+mod culler;
 mod i18n;
 mod mcp;
 mod updater;
