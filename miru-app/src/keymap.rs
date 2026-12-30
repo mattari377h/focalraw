@@ -48,6 +48,7 @@ pub enum KeyAction {
     CullAutoAdvance,
     CullZoomToggle,
     CullGridToggle,
+    CullCompareToggle,
     CullOpenEditor,
     CullFocusToggle,
     CullExit,
@@ -70,7 +71,7 @@ pub enum KeyAction {
 }
 
 impl KeyAction {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::ToggleCull,
         Self::CullPick,
         Self::CullReject,
@@ -80,6 +81,7 @@ impl KeyAction {
         Self::CullAutoAdvance,
         Self::CullZoomToggle,
         Self::CullGridToggle,
+        Self::CullCompareToggle,
         Self::CullOpenEditor,
         Self::CullFocusToggle,
         Self::CullExit,
@@ -111,6 +113,7 @@ impl KeyAction {
             | Self::CullAutoAdvance
             | Self::CullZoomToggle
             | Self::CullGridToggle
+            | Self::CullCompareToggle
             | Self::CullOpenEditor
             | Self::CullFocusToggle
             | Self::CullExit => KeyScope::Cull,
@@ -152,6 +155,8 @@ impl KeyAction {
             (Self::CullZoomToggle, true) => "Zoom 100% / Fit",
             (Self::CullGridToggle, false) => "グリッド / 1枚切替",
             (Self::CullGridToggle, true) => "Grid / Loupe View",
+            (Self::CullCompareToggle, false) => "2〜4枚 並列比較",
+            (Self::CullCompareToggle, true) => "Compare 2–4 Photos",
             (Self::CullOpenEditor, false) => "編集画面で開く",
             (Self::CullOpenEditor, true) => "Open in Editor",
             (Self::CullFocusToggle, false) => "フォーカス表示",
@@ -215,6 +220,7 @@ impl KeyAction {
             Self::CullAutoAdvance => vec![k(KeyName::N)],
             Self::CullZoomToggle => vec![k(KeyName::Z)],
             Self::CullGridToggle => vec![k(KeyName::G)],
+            Self::CullCompareToggle => vec![k(KeyName::V)],
             Self::CullOpenEditor => vec![k(KeyName::Enter)],
             Self::CullFocusToggle => vec![k(KeyName::F)],
             Self::CullExit => vec![k(KeyName::Escape)],

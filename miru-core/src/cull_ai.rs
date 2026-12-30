@@ -243,6 +243,79 @@ pub fn dhash64_rgba(img: &RgbaImage) -> u64 {
     hash
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BurstGroup {
+    pub indices: Vec<usize>,
+    /// Index (in original slice) with the highest sharpness score among the group.
+    pub best_idx: usize,
+}
+
+#[inline]
+pub fn hamming_dist(a: u64, b: u64) -> u32 {
+    (a ^ b).count_ones()
+}
+
+/// Group visually similar images using `dhash64` Hamming distance via union-find.
+/// Entries with `dhash == 0` are ignored so blank/missing hashes never merge falsely.
+/// Returns only groups with `>= 2` items (plus their sharpest item index).
+pub fn group_similar_by_dhash(entries: &[(u64, u8)], max_hamming: u32) -> Vec<BurstGroup> {
+    let n = entries.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for i in 0..n {
+        let hi = entries[i].0;
+        if hi == 0 {
+            continue;
+        }
+        for (j, ej) in entries.iter().enumerate().skip(i + 1) {
+            let hj = ej.0;
+            if hj == 0 {
+                continue;
+            }
+            if hamming_dist(hi, hj) <= max_hamming {
+                let ri = find(&mut parent, i);
+                let rj = find(&mut parent, j);
+                if ri != rj {
+                    if ri < rj {
+                        parent[rj] = ri;
+                    } else {
+                        parent[ri] = rj;
+                    }
+                }
+            }
+        }
+    }
+    let mut buckets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, ei) in entries.iter().enumerate() {
+        if ei.0 == 0 {
+            continue;
+        }
+        let r = find(&mut parent, i);
+        buckets.entry(r).or_default().push(i);
+    }
+    buckets
+        .into_values()
+        .filter(|v| v.len() >= 2)
+        .map(|indices| {
+            let best_idx = indices
+                .iter()
+                .copied()
+                .max_by_key(|&idx| entries[idx].1)
+                .unwrap_or(indices[0]);
+            BurstGroup { indices, best_idx }
+        })
+        .collect()
+}
+
 /// Privacy-safe path fingerprint (never stores raw filenames or directory paths).
 pub fn hash_path_key(path: &Path) -> String {
     sha256_bytes_hex(path.to_string_lossy().as_bytes())
@@ -749,5 +822,26 @@ mod tests {
         assert!(corrupt.load_failed_corrupt);
         assert!(append_suffix(&path, ".corrupt.bak").is_file());
         assert!(corrupt.save_to_path(&path).is_err());
+    }
+
+    #[test]
+    fn burst_grouping_clusters_similar_and_picks_sharpest() {
+        let base =
+            0b1010_1100_0011_0101_1111_0000_1001_0110_0101_1010_0011_1100_1100_0011_0110_1001u64;
+        let near1 = base ^ 0b101; // Hamming 2
+        let near2 = base ^ 0b11000; // Hamming 2
+        let distinct = !base; // Hamming 64
+        let entries = [
+            (base, 40u8),     // idx 0
+            (distinct, 95u8), // idx 1 (different scene)
+            (near1, 88u8),    // idx 2 (sharpest in burst!)
+            (0u64, 99u8),     // idx 3 (missing hash -> ignored)
+            (near2, 62u8),    // idx 4
+            (0u64, 10u8),     // idx 5 (missing hash -> never grouped with idx 3)
+        ];
+        let groups = group_similar_by_dhash(&entries, 8);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].indices, vec![0, 2, 4]);
+        assert_eq!(groups[0].best_idx, 2);
     }
 }

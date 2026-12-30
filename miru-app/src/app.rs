@@ -15,8 +15,8 @@ use egui::{
 };
 use image::RgbaImage;
 use miru_core::cull_ai::{
-    dhash64_rgba, extract_features_rgba, hash_path_key, CullAiProfile, CullFeatures,
-    MIN_SAMPLES_PER_CLASS,
+    dhash64_rgba, extract_features_rgba, group_similar_by_dhash, hash_path_key, CullAiProfile,
+    CullFeatures, MIN_SAMPLES_PER_CLASS,
 };
 use miru_core::culling::{
     cmp_order, compute_nav_target, compute_post_rate_target, fast_capture_timestamp,
@@ -169,6 +169,12 @@ pub struct MiruPhotoApp {
     cull_catalog: CullCatalog,
     cull_mode: bool,
     cull_grid_mode: bool,
+    cull_compare_mode: bool,
+    cull_compare_paths: Vec<PathBuf>,
+    cull_compare_sync_zoom: f32,
+    cull_compare_pan: Vec2,
+    cull_burst_group_on: bool,
+    cull_burst_hamming: u32,
     cull_grid_size: f32,
     cull_selected: HashSet<PathBuf>,
     cull_select_anchor: Option<PathBuf>,
@@ -316,6 +322,12 @@ impl MiruPhotoApp {
             cull_catalog,
             cull_mode: false,
             cull_grid_mode: false,
+            cull_compare_mode: false,
+            cull_compare_paths: Vec::new(),
+            cull_compare_sync_zoom: 1.0,
+            cull_compare_pan: Vec2::ZERO,
+            cull_burst_group_on: false,
+            cull_burst_hamming: 12,
             cull_grid_size: 196.0,
             cull_selected: HashSet::new(),
             cull_select_anchor: None,
@@ -2165,6 +2177,7 @@ impl MiruPhotoApp {
             let mut toggle_auto = false;
             let mut open_edit = false;
             let mut exit_cull = false;
+            let mut toggle_compare = false;
             let mut folder_slot: Option<usize> = None;
             let km = &self.keymap;
             ctx.input(|i| {
@@ -2187,9 +2200,23 @@ impl MiruPhotoApp {
                 } else if km.matches(KeyAction::CullAutoAdvance, i) {
                     toggle_auto = true;
                 } else if km.matches(KeyAction::CullZoomToggle, i) {
-                    self.cull_zoom_100 = !self.cull_zoom_100;
+                    if self.cull_compare_mode {
+                        self.cull_compare_sync_zoom = if self.cull_compare_sync_zoom > 1.05 {
+                            1.0
+                        } else {
+                            2.5
+                        };
+                        if self.cull_compare_sync_zoom <= 1.05 {
+                            self.cull_compare_pan = Vec2::ZERO;
+                        }
+                    } else {
+                        self.cull_zoom_100 = !self.cull_zoom_100;
+                    }
                 } else if km.matches(KeyAction::CullGridToggle, i) {
+                    self.cull_compare_mode = false;
                     self.cull_grid_mode = !self.cull_grid_mode;
+                } else if km.matches(KeyAction::CullCompareToggle, i) {
+                    toggle_compare = true;
                 } else if !i.modifiers.any() {
                     for (slot, k) in [
                         Key::Num1,
@@ -2214,6 +2241,13 @@ impl MiruPhotoApp {
             });
             if exit_cull {
                 self.cull_mode = false;
+            } else if toggle_compare {
+                if self.cull_compare_mode {
+                    self.cull_compare_mode = false;
+                } else {
+                    let vis = self.visible_cull_paths();
+                    self.open_cull_compare(&vis, None);
+                }
             } else if open_edit {
                 if let Some(p) = self.cull_active_path.clone() {
                     self.cull_mode = false;
@@ -3749,6 +3783,406 @@ impl MiruPhotoApp {
             self.keymap_capturing = None;
         }
     }
+    fn open_cull_compare(&mut self, vis: &[PathBuf], explicit: Option<Vec<PathBuf>>) {
+        let mut chosen: Vec<PathBuf> = if let Some(list) = explicit {
+            list.into_iter().take(4).collect()
+        } else if self.cull_selected.len() >= 2 {
+            vis.iter()
+                .filter(|p| self.cull_selected.contains(*p))
+                .take(4)
+                .cloned()
+                .collect()
+        } else if let Some(ref cur) = self.cull_active_path {
+            let start = vis.iter().position(|p| p == cur).unwrap_or(0);
+            vis.iter().skip(start).take(2).cloned().collect()
+        } else {
+            vis.iter().take(2).cloned().collect()
+        };
+        if chosen.is_empty() {
+            return;
+        }
+        chosen.dedup();
+        self.cull_compare_paths = chosen;
+        self.cull_compare_mode = true;
+        self.cull_compare_sync_zoom = 1.0;
+        self.cull_compare_pan = Vec2::ZERO;
+    }
+
+    fn set_cull_compare_count(&mut self, vis: &[PathBuf], target_n: usize) {
+        let target_n = target_n.clamp(2, 4);
+        let mut list = self.cull_compare_paths.clone();
+        if list.len() > target_n {
+            list.truncate(target_n);
+        } else {
+            for p in vis {
+                if list.len() >= target_n {
+                    break;
+                }
+                if !list.contains(p) {
+                    list.push(p.clone());
+                }
+            }
+        }
+        self.cull_compare_paths = list;
+    }
+
+    fn ui_cull_compare_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, vis: &[PathBuf]) {
+        let ai_mature = self.cull_ai.is_mature();
+        let mut exit_cmp = false;
+        let mut resize_to: Option<usize> = None;
+        let mut remove_path: Option<PathBuf> = None;
+        let mut rate_cmd: Option<(PathBuf, CullStatus)> = None;
+        let mut edit_path: Option<PathBuf> = None;
+
+        // Compare toolbar
+        egui::Frame::NONE
+            .fill(BG_WIDGET)
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(self.lang.t("並列比較:", "Compare:"))
+                            .color(ACCENT)
+                            .strong()
+                            .small(),
+                    );
+                    for n in [2usize, 3, 4] {
+                        let on = self.cull_compare_paths.len() == n;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(format!("{n}{}", self.lang.t("枚", "")))
+                                        .color(if on { BG_BASE } else { TEXT })
+                                        .small(),
+                                )
+                                .fill(if on {
+                                    ACCENT
+                                } else {
+                                    BG_PANEL
+                                }),
+                            )
+                            .clicked()
+                        {
+                            resize_to = Some(n);
+                        }
+                    }
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {:.0}%",
+                            self.lang.t("同期ズーム:", "Sync Zoom:"),
+                            self.cull_compare_sync_zoom * 100.0
+                        ))
+                        .color(TEXT_MUTED)
+                        .small(),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.cull_compare_sync_zoom, 1.0..=4.0)
+                            .show_value(false),
+                    );
+                    let z_key = self.keymap.primary_label(KeyAction::CullZoomToggle);
+                    if ui
+                        .small_button(if self.cull_compare_sync_zoom > 1.05 {
+                            format!("{} [{z_key}]", self.lang.t("全体", "Fit"))
+                        } else {
+                            format!("250% [{z_key}]")
+                        })
+                        .clicked()
+                    {
+                        if self.cull_compare_sync_zoom > 1.05 {
+                            self.cull_compare_sync_zoom = 1.0;
+                            self.cull_compare_pan = Vec2::ZERO;
+                        } else {
+                            self.cull_compare_sync_zoom = 2.5;
+                        }
+                    }
+                    if ui
+                        .small_button(self.lang.t("位置リセット", "Center"))
+                        .clicked()
+                    {
+                        self.cull_compare_pan = Vec2::ZERO;
+                    }
+                    ui.label(
+                        RichText::new(self.lang.t(
+                            "（どの枠をドラッグ/ホイールしても全枠同期）",
+                            "(Drag or scroll any pane to sync all)",
+                        ))
+                        .color(TEXT_MUTED)
+                        .small(),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let v_key = self.keymap.primary_label(KeyAction::CullCompareToggle);
+                        if ui
+                            .button(format!("{} [{v_key}]", self.lang.t("比較終了", "Done")))
+                            .clicked()
+                        {
+                            exit_cmp = true;
+                        }
+                    });
+                });
+            });
+
+        let paths: Vec<PathBuf> = self
+            .cull_compare_paths
+            .iter()
+            .filter(|p| p.exists())
+            .cloned()
+            .collect();
+        if paths.is_empty() {
+            self.cull_compare_mode = false;
+            return;
+        }
+        let n = paths.len();
+        let (cols, rows) = match n {
+            1 => (1, 1),
+            2 => (2, 1),
+            3 => (3, 1),
+            _ => (2, 2),
+        };
+        let avail_w = ui.available_width().max(320.0);
+        let avail_h = ui.available_height().max(240.0);
+        let gap = 8.0;
+        let cell_w = ((avail_w - gap * (cols as f32 + 1.0)) / cols as f32).max(120.0);
+        let cell_h = ((avail_h - gap * (rows as f32 + 1.0)) / rows as f32).max(120.0);
+
+        let best_sharp_path = paths
+            .iter()
+            .max_by_key(|p| {
+                self.items
+                    .iter()
+                    .find(|x| &x.path == *p)
+                    .and_then(|x| x.cull_features)
+                    .map(|f| f.sharpness_score_100())
+                    .unwrap_or(0)
+            })
+            .cloned();
+
+        let mut pan_delta = Vec2::ZERO;
+        let mut zoom_mult = 1.0f32;
+        ui.add_space(gap * 0.5);
+        for row_paths in paths.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.add_space(gap * 0.5);
+                for p in row_paths {
+                    let st = self.cull_catalog.status_of(p);
+                    let it_ref = self.items.iter().find(|x| &x.path == p);
+                    let sharp = it_ref
+                        .and_then(|x| x.cull_features)
+                        .map(|f| f.sharpness_score_100());
+                    let is_best = n >= 2 && best_sharp_path.as_ref() == Some(p);
+                    let pred = if self.cull_ai_show_scores && ai_mature {
+                        it_ref
+                            .and_then(|x| x.cull_features)
+                            .and_then(|f| self.cull_ai.predict(f))
+                    } else {
+                        None
+                    };
+                    let hit = self.cull_cache.request(ctx, vis, p);
+                    let tex_opt = match hit {
+                        PreviewHit::Gpu(t, _) | PreviewHit::Ram(t) => Some(t),
+                        PreviewHit::Pending => it_ref.and_then(|x| x.texture.clone()),
+                    };
+                    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    let border_c = match st {
+                        CullStatus::Pick => Color32::from_rgb(0x4d, 0xb8, 0x76),
+                        CullStatus::Reject => Color32::from_rgb(0xc9, 0x5a, 0x5a),
+                        CullStatus::Unrated if is_best => ACCENT,
+                        CullStatus::Unrated => BORDER,
+                    };
+
+                    egui::Frame::NONE
+                        .fill(BG_PANEL)
+                        .stroke(Stroke::new(2.0_f32, border_c))
+                        .corner_radius(4.0)
+                        .inner_margin(6.0)
+                        .show(ui, |ui| {
+                            ui.set_width(cell_w - 14.0);
+                            ui.set_height(cell_h - 14.0);
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(fname).color(TEXT).small().strong(),
+                                        )
+                                        .truncate(),
+                                    );
+                                    if let Some(sh) = sharp {
+                                        let lbl = if is_best {
+                                            format!("★{}{sh}", self.lang.t("鮮", "S"))
+                                        } else {
+                                            format!("{}{sh}", self.lang.t("鮮", "S"))
+                                        };
+                                        ui.label(
+                                            RichText::new(lbl)
+                                                .color(if is_best {
+                                                    Color32::from_rgb(0x4d, 0xb8, 0x76)
+                                                } else {
+                                                    TEXT_MUTED
+                                                })
+                                                .small()
+                                                .strong(),
+                                        );
+                                    }
+                                    if let Some(ref pr) = pred {
+                                        let pct = (pr.pick_prob * 100.0).round() as u8;
+                                        ui.label(
+                                            RichText::new(format!("AI {pct}%"))
+                                                .color(ACCENT)
+                                                .small(),
+                                        );
+                                    }
+                                    if n > 2 {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.small_button("×").clicked() {
+                                                    remove_path = Some(p.clone());
+                                                }
+                                            },
+                                        );
+                                    }
+                                });
+
+                                let img_h = (cell_h - 70.0).max(80.0);
+                                let img_w = (cell_w - 16.0).max(80.0);
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(img_w, img_h),
+                                    Sense::click_and_drag(),
+                                );
+                                let painter = ui.painter_at(rect);
+                                painter.rect_filled(rect, 2.0, BG_BASE);
+                                if let Some(tex) = tex_opt {
+                                    let sz = tex.size_vec2();
+                                    let fit_sc = (rect.width() / sz.x.max(1.0))
+                                        .min(rect.height() / sz.y.max(1.0));
+                                    let draw_sz = sz * fit_sc * self.cull_compare_sync_zoom;
+                                    let offset = Vec2::new(
+                                        self.cull_compare_pan.x * draw_sz.x,
+                                        self.cull_compare_pan.y * draw_sz.y,
+                                    );
+                                    let draw_r =
+                                        Rect::from_center_size(rect.center() + offset, draw_sz);
+                                    painter.image(
+                                        tex.id(),
+                                        draw_r,
+                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                        Color32::WHITE,
+                                    );
+                                    if resp.dragged() {
+                                        let d = resp.drag_delta();
+                                        pan_delta = Vec2::new(
+                                            d.x / draw_sz.x.max(1.0),
+                                            d.y / draw_sz.y.max(1.0),
+                                        );
+                                    }
+                                    if resp.hovered() {
+                                        let sy = ctx.input(|i| i.smooth_scroll_delta.y);
+                                        if sy.abs() > 0.5 {
+                                            zoom_mult = if sy > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                                        }
+                                    }
+                                }
+
+                                ui.horizontal(|ui| {
+                                    let p_on = st == CullStatus::Pick;
+                                    let r_on = st == CullStatus::Reject;
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(self.lang.t("採", "Pick"))
+                                                    .color(if p_on { BG_BASE } else { TEXT })
+                                                    .small(),
+                                            )
+                                            .fill(
+                                                if p_on {
+                                                    Color32::from_rgb(0x4d, 0xb8, 0x76)
+                                                } else {
+                                                    BG_WIDGET
+                                                },
+                                            ),
+                                        )
+                                        .clicked()
+                                    {
+                                        rate_cmd = Some((
+                                            p.clone(),
+                                            if p_on {
+                                                CullStatus::Unrated
+                                            } else {
+                                                CullStatus::Pick
+                                            },
+                                        ));
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(self.lang.t("不", "Rej"))
+                                                    .color(if r_on { BG_BASE } else { TEXT })
+                                                    .small(),
+                                            )
+                                            .fill(
+                                                if r_on {
+                                                    Color32::from_rgb(0xc9, 0x5a, 0x5a)
+                                                } else {
+                                                    BG_WIDGET
+                                                },
+                                            ),
+                                        )
+                                        .clicked()
+                                    {
+                                        rate_cmd = Some((
+                                            p.clone(),
+                                            if r_on {
+                                                CullStatus::Unrated
+                                            } else {
+                                                CullStatus::Reject
+                                            },
+                                        ));
+                                    }
+                                    if ui.small_button(self.lang.t("未", "U")).clicked() {
+                                        rate_cmd = Some((p.clone(), CullStatus::Unrated));
+                                    }
+                                    if ui.small_button(self.lang.t("編集", "Edit")).clicked() {
+                                        edit_path = Some(p.clone());
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(gap * 0.5);
+                }
+            });
+            ui.add_space(gap * 0.5);
+        }
+
+        if pan_delta != Vec2::ZERO {
+            self.cull_compare_pan.x = (self.cull_compare_pan.x + pan_delta.x).clamp(-0.48, 0.48);
+            self.cull_compare_pan.y = (self.cull_compare_pan.y + pan_delta.y).clamp(-0.48, 0.48);
+        }
+        if (zoom_mult - 1.0).abs() > 0.01 {
+            self.cull_compare_sync_zoom = (self.cull_compare_sync_zoom * zoom_mult).clamp(1.0, 4.0);
+            if self.cull_compare_sync_zoom <= 1.02 {
+                self.cull_compare_pan = Vec2::ZERO;
+            }
+        }
+        if let Some(sz) = resize_to {
+            self.set_cull_compare_count(vis, sz);
+        }
+        if let Some(rp) = remove_path {
+            self.cull_compare_paths.retain(|x| x != &rp);
+        }
+        if let Some((tp, st)) = rate_cmd {
+            self.cull_catalog.set_status(&tp, st);
+            self.mark_cull_dirty();
+        }
+        if let Some(ep) = edit_path {
+            self.cull_compare_mode = false;
+            self.cull_mode = false;
+            self.load_image_path(&ep);
+        }
+        if exit_cmp {
+            self.cull_compare_mode = false;
+        }
+    }
+
     fn labeled_cull_counts_ready(&self) -> (usize, usize) {
         let mut pick_n = 0usize;
         let mut rej_n = 0usize;
@@ -3863,6 +4297,7 @@ impl MiruPhotoApp {
     ) {
         let en = self.lang == Lang::En;
         let mut open_loupe: Option<PathBuf> = None;
+        let mut compare_req: Option<Vec<PathBuf>> = None;
         let mut bulk_status: Option<CullStatus> = None;
         let mut bulk_folder: Option<String> = None;
         let mut do_train = false;
@@ -3903,6 +4338,67 @@ impl MiruPhotoApp {
                     }
                     if ui.small_button(self.lang.t("解除", "Clear")).clicked() {
                         self.cull_selected.clear();
+                    }
+                    if ui
+                        .small_button(format!(
+                            "{} [{}]",
+                            self.lang.t("選択比較", "Compare"),
+                            self.keymap.primary_label(KeyAction::CullCompareToggle)
+                        ))
+                        .on_hover_text(self.lang.t(
+                            "選択中の 2〜4枚（未選択なら現在位置から2枚）を同期ズーム並列比較",
+                            "Side-by-side sync-zoom compare for 2–4 selected photos",
+                        ))
+                        .clicked()
+                    {
+                        compare_req = Some(Vec::new());
+                    }
+                    ui.separator();
+                    let grp_btn = egui::Button::new(
+                        RichText::new(self.lang.t("連写まとめ", "Burst Group"))
+                            .color(if self.cull_burst_group_on {
+                                BG_BASE
+                            } else {
+                                TEXT
+                            })
+                            .small(),
+                    )
+                    .fill(if self.cull_burst_group_on {
+                        ACCENT
+                    } else {
+                        BG_PANEL
+                    });
+                    if ui
+                        .add(grp_btn)
+                        .on_hover_text(self.lang.t(
+                            "dHash64 類似度で連写・似た構図を自動グループ化＋最鮮鋭バッジ表示",
+                            "Group visually similar shots using dHash64 + highlight sharpest frame",
+                        ))
+                        .clicked()
+                    {
+                        self.cull_burst_group_on = !self.cull_burst_group_on;
+                    }
+                    if self.cull_burst_group_on {
+                        for (lbl, thr) in [
+                            (self.lang.t("厳", "Hi"), 8u32),
+                            (self.lang.t("中", "Md"), 12u32),
+                            (self.lang.t("緩", "Lo"), 16u32),
+                        ] {
+                            let on = self.cull_burst_hamming == thr;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(lbl)
+                                            .color(if on { BG_BASE } else { TEXT_MUTED })
+                                            .small(),
+                                    )
+                                    .fill(if on { ACCENT } else { BG_PANEL }),
+                                )
+                                .clicked()
+                            {
+                                self.cull_burst_hamming = thr;
+                            }
+                        }
                     }
                     if ui
                         .add(
@@ -4007,18 +4503,62 @@ impl MiruPhotoApp {
         let cols = ((avail_w - 16.0 + gap) / (card_w + gap)).floor().max(2.0) as usize;
         let img_h = (card_w * 0.68).round();
 
-        egui::ScrollArea::vertical()
-            .id_salt("cull_grid_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                for chunk in vis.chunks(cols) {
+        // Precompute optional dHash64 burst clusters
+        type BurstLayout = (Vec<(Vec<PathBuf>, PathBuf)>, Vec<PathBuf>, HashSet<PathBuf>);
+        let (burst_sections, solo_paths, best_sharp_set): BurstLayout = if self.cull_burst_group_on
+        {
+            let entries: Vec<(u64, u8)> = vis
+                .iter()
+                .map(|p| {
+                    let it = self.items.iter().find(|x| &x.path == p);
+                    let dh = it.and_then(|x| x.dhash).unwrap_or(0);
+                    let sh = it
+                        .and_then(|x| x.cull_features)
+                        .map(|f| f.sharpness_score_100())
+                        .unwrap_or(0);
+                    (dh, sh)
+                })
+                .collect();
+            let groups = group_similar_by_dhash(&entries, self.cull_burst_hamming);
+            let mut in_group = HashSet::new();
+            let mut best_set = HashSet::new();
+            let mut secs = Vec::new();
+            for g in groups {
+                let mut gp = Vec::with_capacity(g.indices.len());
+                for idx in g.indices {
+                    in_group.insert(idx);
+                    gp.push(vis[idx].clone());
+                }
+                let best_p = vis[g.best_idx].clone();
+                best_set.insert(best_p.clone());
+                secs.push((gp, best_p));
+            }
+            let solos: Vec<PathBuf> = vis
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !in_group.contains(i))
+                .map(|(_, p)| p.clone())
+                .collect();
+            (secs, solos, best_set)
+        } else {
+            (Vec::new(), vis.to_vec(), HashSet::new())
+        };
+
+        let render_card_rows =
+            |ui: &mut egui::Ui,
+             paths_slice: &[PathBuf],
+             sel_set: &mut HashSet<PathBuf>,
+             anchor: &mut Option<PathBuf>,
+             active_slot: &mut Option<PathBuf>,
+             open_loupe_out: &mut Option<PathBuf>| {
+                for chunk in paths_slice.chunks(cols) {
                     ui.horizontal(|ui| {
                         ui.add_space(6.0);
                         for path in chunk {
                             let st = self.cull_catalog.status_of(path);
                             let is_active = path == active;
-                            let is_sel = self.cull_selected.contains(path) || is_active;
+                            let is_sel = sel_set.contains(path) || is_active;
+                            let is_best_burst = best_sharp_set.contains(path);
                             let it_ref = self.items.iter().find(|x| &x.path == path);
                             let tex = it_ref.and_then(|x| x.texture.as_ref());
                             let feats = it_ref.and_then(|x| x.cull_features);
@@ -4031,7 +4571,7 @@ impl MiruPhotoApp {
                             let vf_count = self.cull_catalog.folders_containing(path).len();
                             let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
 
-                            let border_c = if self.cull_selected.contains(path) {
+                            let border_c = if sel_set.contains(path) {
                                 ACCENT
                             } else {
                                 match st {
@@ -4090,6 +4630,27 @@ impl MiruPhotoApp {
                                                 egui::Align2::CENTER_CENTER,
                                                 format!("{vf_count}"),
                                                 egui::FontId::proportional(11.0),
+                                                BG_BASE,
+                                            );
+                                        }
+                                        if is_best_burst {
+                                            let bb = Rect::from_min_size(
+                                                Pos2::new(
+                                                    img_rect.left() + 4.0,
+                                                    img_rect.top() + 4.0,
+                                                ),
+                                                Vec2::new(56.0, 16.0),
+                                            );
+                                            ui.painter().rect_filled(
+                                                bb,
+                                                3.0,
+                                                Color32::from_rgb(0x4d, 0xb8, 0x76),
+                                            );
+                                            ui.painter().text(
+                                                bb.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                self.lang.t("★最鮮鋭", "★Best"),
+                                                egui::FontId::proportional(10.0),
                                                 BG_BASE,
                                             );
                                         }
@@ -4152,41 +4713,139 @@ impl MiruPhotoApp {
                                 .inner;
 
                             if card_resp.double_clicked() {
-                                open_loupe = Some(path.clone());
+                                *open_loupe_out = Some(path.clone());
                             } else if card_resp.clicked() {
                                 let mods = ctx.input(|i| i.modifiers);
                                 if mods.shift {
-                                    if let Some(ref anc) = self.cull_select_anchor {
+                                    if let Some(ref anc) = *anchor {
                                         if let (Some(a), Some(b)) = (
                                             vis.iter().position(|x| x == anc),
                                             vis.iter().position(|x| x == path),
                                         ) {
                                             let (lo, hi) = (a.min(b), a.max(b));
-                                            self.cull_selected.extend(vis[lo..=hi].iter().cloned());
+                                            sel_set.extend(vis[lo..=hi].iter().cloned());
                                         }
                                     } else {
-                                        self.cull_selected.insert(path.clone());
-                                        self.cull_select_anchor = Some(path.clone());
+                                        sel_set.insert(path.clone());
+                                        *anchor = Some(path.clone());
                                     }
                                 } else if mods.ctrl || mods.command {
-                                    if !self.cull_selected.remove(path) {
-                                        self.cull_selected.insert(path.clone());
+                                    if !sel_set.remove(path) {
+                                        sel_set.insert(path.clone());
                                     }
-                                    self.cull_select_anchor = Some(path.clone());
+                                    *anchor = Some(path.clone());
                                 } else {
-                                    self.cull_selected.clear();
-                                    self.cull_selected.insert(path.clone());
-                                    self.cull_select_anchor = Some(path.clone());
+                                    sel_set.clear();
+                                    sel_set.insert(path.clone());
+                                    *anchor = Some(path.clone());
                                 }
-                                self.cull_active_path = Some(path.clone());
+                                *active_slot = Some(path.clone());
                             }
                             ui.add_space(gap);
                         }
                     });
                     ui.add_space(gap);
                 }
+            };
+
+        egui::ScrollArea::vertical()
+            .id_salt("cull_grid_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                if self.cull_burst_group_on {
+                    for (gi, (gp, best_p)) in burst_sections.iter().enumerate() {
+                        let best_name = best_p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgb(0x1f, 0x1d, 0x16))
+                            .stroke(Stroke::new(1.0_f32, ACCENT))
+                            .corner_radius(4.0)
+                            .inner_margin(6.0)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(if en {
+                                            format!(
+                                                "Burst Group #{} ({} shots) — Sharpest: {best_name}",
+                                                gi + 1,
+                                                gp.len()
+                                            )
+                                        } else {
+                                            format!(
+                                                "連写グループ #{} ({}枚) — 最鮮鋭: {best_name}",
+                                                gi + 1,
+                                                gp.len()
+                                            )
+                                        })
+                                        .color(ACCENT)
+                                        .small()
+                                        .strong(),
+                                    );
+                                    if ui
+                                        .small_button(
+                                            self.lang.t("この連写を並列比較", "Compare Burst"),
+                                        )
+                                        .clicked()
+                                    {
+                                        compare_req = Some(gp.iter().take(4).cloned().collect());
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                render_card_rows(
+                                    ui,
+                                    gp,
+                                    &mut self.cull_selected,
+                                    &mut self.cull_select_anchor,
+                                    &mut self.cull_active_path,
+                                    &mut open_loupe,
+                                );
+                            });
+                        ui.add_space(8.0);
+                    }
+                    if !solo_paths.is_empty() {
+                        if !burst_sections.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} ({})",
+                                        self.lang.t("単独写真", "Other Shots"),
+                                        solo_paths.len()
+                                    ))
+                                    .color(TEXT_MUTED)
+                                    .small(),
+                                );
+                            });
+                        }
+                        render_card_rows(
+                            ui,
+                            &solo_paths,
+                            &mut self.cull_selected,
+                            &mut self.cull_select_anchor,
+                            &mut self.cull_active_path,
+                            &mut open_loupe,
+                        );
+                    }
+                } else {
+                    render_card_rows(
+                        ui,
+                        vis,
+                        &mut self.cull_selected,
+                        &mut self.cull_select_anchor,
+                        &mut self.cull_active_path,
+                        &mut open_loupe,
+                    );
+                }
             });
 
+        if let Some(cmp_list) = compare_req {
+            let explicit = if cmp_list.is_empty() {
+                None
+            } else {
+                Some(cmp_list)
+            };
+            self.open_cull_compare(vis, explicit);
+        }
         if let Some(target) = open_loupe {
             self.cull_grid_mode = false;
             self.switch_cull_to(target, ctx);
@@ -4363,9 +5022,39 @@ impl MiruPhotoApp {
                             self.cull_mode = false;
                             self.load_image_path(&active);
                         }
+                        let cmp_lbl = format!(
+                            "{} [{}]",
+                            self.lang.t("並列比較", "Compare"),
+                            self.keymap.primary_label(KeyAction::CullCompareToggle)
+                        );
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(cmp_lbl)
+                                        .color(if self.cull_compare_mode {
+                                            BG_BASE
+                                        } else {
+                                            TEXT
+                                        })
+                                        .small(),
+                                )
+                                .fill(if self.cull_compare_mode {
+                                    ACCENT
+                                } else {
+                                    BG_WIDGET
+                                }),
+                            )
+                            .clicked()
+                        {
+                            if self.cull_compare_mode {
+                                self.cull_compare_mode = false;
+                            } else {
+                                self.open_cull_compare(&vis, None);
+                            }
+                        }
                         let grid_lbl = format!(
                             "{} [{}]",
-                            if self.cull_grid_mode {
+                            if self.cull_grid_mode && !self.cull_compare_mode {
                                 self.lang.t("1枚表示", "Loupe")
                             } else {
                                 self.lang.t("グリッド", "Grid")
@@ -4376,17 +5065,24 @@ impl MiruPhotoApp {
                             .add(
                                 egui::Button::new(
                                     RichText::new(grid_lbl)
-                                        .color(if self.cull_grid_mode { BG_BASE } else { TEXT })
+                                        .color(if self.cull_grid_mode && !self.cull_compare_mode {
+                                            BG_BASE
+                                        } else {
+                                            TEXT
+                                        })
                                         .small(),
                                 )
-                                .fill(if self.cull_grid_mode {
-                                    ACCENT
-                                } else {
-                                    BG_WIDGET
-                                }),
+                                .fill(
+                                    if self.cull_grid_mode && !self.cull_compare_mode {
+                                        ACCENT
+                                    } else {
+                                        BG_WIDGET
+                                    },
+                                ),
                             )
                             .clicked()
                         {
+                            self.cull_compare_mode = false;
                             self.cull_grid_mode = !self.cull_grid_mode;
                         }
                         let (pr_n, rr_n) = self.labeled_cull_counts_ready();
@@ -4431,6 +5127,10 @@ impl MiruPhotoApp {
                 });
             });
 
+        if self.cull_compare_mode {
+            self.ui_cull_compare_view(ui, ctx, &vis);
+            return;
+        }
         if self.cull_grid_mode {
             self.ui_cull_grid_view(ui, ctx, &vis, &active);
             return;
