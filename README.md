@@ -24,7 +24,7 @@ No Python runtime. No cloud upload. No telemetry. **Japanese & English (`JA / EN
 | **Windows 10 / 11** | `x86_64` | [`FocalRAW-v1.2.0-windows-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/FocalRAW-v1.2.0-windows-x86_64.zip) | 15.7 MB | Verified (Win 11 Build `26300`) |
 | **Linux** (X11 / OpenGL) | `x86_64` | [`FocalRAW-v1.2.0-linux-x86_64.tar.gz`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/FocalRAW-v1.2.0-linux-x86_64.tar.gz) | 20.2 MB | Verified (Linux X11 `glow`) |
 | **macOS 13.4+** (Apple Silicon) | `arm64` | [`FocalRAW-v1.2.0-macos-arm64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/FocalRAW-v1.2.0-macos-arm64.zip) | 16.6 MB | Built & signed (`otool -L` / `--version` OK; GUI untested) |
-| **macOS 13.4+** (Intel) | `x86_64` | [`FocalRAW-v1.2.0-macos-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/FocalRAW-v1.2.0-macos-x86_64.zip) | 20.2 MB | Built & signed w/ ORT `1.23.2` (Rosetta 2 OK; GUI untested) |
+| **macOS 11.0+** (Intel) | `x86_64` | [`FocalRAW-v1.2.0-macos-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/FocalRAW-v1.2.0-macos-x86_64.zip) | 18.9 MB | Built & signed w/ ORT `1.19.2` (`minos=11.0`, native Intel `--version` OK; GUI untested) |
 
 > Checksums: [`SHA256SUMS.txt`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/SHA256SUMS.txt) · 32-bit `x86` is not supported.
 
@@ -52,9 +52,9 @@ No Python runtime. No cloud upload. No telemetry. **Japanese & English (`JA / EN
 </details>
 
 <details>
-<summary><strong>macOS 13.4+ 導入手順（Apple Silicon / Intel 共通）</strong></summary>
+<summary><strong>macOS 導入手順（Apple Silicon 13.4+ / Intel 11.0+）</strong></summary>
 
-1. ご利用の Mac に合わせて `arm64`（M1〜M4）または `x86_64`（Intel、公式 `libonnxruntime.1.23.2.dylib` 同梱・Homebrew 不要）を展開し、`FocalRAW.app` を取り出します。
+1. ご利用の Mac に合わせて `arm64`（M1〜M4、macOS 13.4+）または `x86_64`（Intel、macOS 11.0+ Big Sur 以降・公式 `libonnxruntime.1.19.2.dylib` 同梱・Homebrew 不要）を展開し、`FocalRAW.app` を取り出します。
 2. ad-hoc 署名（Apple 未公証）のため、初回のみ検疫属性を外して起動します：
    ```bash
    xattr -dr com.apple.quarantine FocalRAW.app
@@ -121,8 +121,8 @@ Binds strictly to `127.0.0.1` (ephemeral port, `0600` bearer token at `~/.image_
 
 ### Known Limitations
 - **RAW proprietary variants**: Unimplemented compressed formats (e.g., Nikon Z 8 `HE`/`HE*` 8-bit) fall back to full-resolution embedded JPEG (`8256×5504`) with a status-bar notice.
-- **License notice**: FocalRAW source is MIT; `rawler` is LGPL-2.1. Intel Mac build bundles unmodified Microsoft ONNX Runtime `1.23.2` (MIT).
-- **OS GUI verification**: Verified on real Linux X11 (`glow`) and Windows 11 Build `26300`. macOS ARM64 & Intel builds are verified via CI (`otool -L`, `lipo -info`, `--version` / Rosetta 2); physical Mac GUI testing is pending.
+- **License notice**: FocalRAW source is MIT; `rawler` is LGPL-2.1. Intel Mac build bundles unmodified Microsoft ONNX Runtime `1.19.2` (MIT, `minos=11.0`).
+- **OS GUI verification**: Verified on real Linux X11 (`glow`) and Windows 11 Build `26300`. macOS ARM64 (`13.4+`) & Intel (`11.0+`) builds are verified via CI (`otool -L`, `lipo -info`, `LC_BUILD_VERSION minos`, `--version` on native Intel); physical Mac GUI testing is pending.
 </details>
 
 ## Build from Source
