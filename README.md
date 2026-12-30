@@ -4,7 +4,7 @@ Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust
 No Python runtime. No cloud upload. No telemetry. **Japanese & English (`JA / EN`) built in.**
 
 <p align="center">
-  <a href="https://github.com/mattari377h/focalraw/releases/tag/v1.2.0"><strong>⬇ Download v1.2.0 (Windows / Linux / macOS ARM64 & Intel)</strong></a>
+  <a href="https://github.com/mattari377h/focalraw/releases/tag/v1.2.2"><strong>⬇ Download v1.2.2 (Windows / Linux / macOS 11.0+ ARM64 & Intel)</strong></a>
   &nbsp;·&nbsp;
   <a href="#features">Features</a>
   &nbsp;·&nbsp;
@@ -17,21 +17,21 @@ No Python runtime. No cloud upload. No telemetry. **Japanese & English (`JA / EN
 
 ## OS 別ダウンロード・導入手順 / Download by OS
 
-[**GitHub Releases (`v1.2.0` Pre-release)**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.0) — **GitHub ログイン不要・単層アーカイブで展開してすぐ使えます。**
+[**GitHub Releases (`v1.2.2` Pre-release)**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.2) — **GitHub ログイン不要・単層アーカイブで展開してすぐ使えます。**
 
-| OS | CPU | Download File | Size | Status |
-| --- | --- | --- | ---: | --- |
-| **Windows 10 / 11** | `x86_64` | [`FocalRAW-v1.2.0-windows-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/FocalRAW-v1.2.0-windows-x86_64.zip) | 15.7 MB | Verified (Win 11 Build `26300`) |
-| **Linux** (X11 / OpenGL) | `x86_64` | [`FocalRAW-v1.2.0-linux-x86_64.tar.gz`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/FocalRAW-v1.2.0-linux-x86_64.tar.gz) | 20.2 MB | Verified (Linux X11 `glow`) |
-| **macOS 13.4+** (Apple Silicon) | `arm64` | [`FocalRAW-v1.2.0-macos-arm64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/FocalRAW-v1.2.0-macos-arm64.zip) | 16.6 MB | Built & signed (`otool -L` / `--version` OK; GUI untested) |
-| **macOS 11.0+** (Intel) | `x86_64` | [`FocalRAW-v1.2.0-macos-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/FocalRAW-v1.2.0-macos-x86_64.zip) | 18.9 MB | Built & signed w/ ORT `1.19.2` (`minos=11.0`, native Intel `--version` OK; GUI untested) |
+| OS | CPU | Download File | Notes | Status |
+| --- | --- | --- | --- | --- |
+| **Windows 10 / 11** | `x86_64` | [`FocalRAW-v1.2.2-windows-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-windows-x86_64.zip) | Single binary + `.ico` | CI build |
+| **Linux** (X11 / OpenGL) | `x86_64` | [`FocalRAW-v1.2.2-linux-x86_64.tar.gz`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-linux-x86_64.tar.gz) | `.desktop` + `S2` icon | CI build |
+| **macOS 11.0+** (Apple Silicon) | `arm64` | [`FocalRAW-v1.2.2-macos-arm64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-macos-arm64.zip) | ORT `1.19.2`, `minos=11.0` | CI build (GUI untested) |
+| **macOS 11.0+** (Intel) | `x86_64` | [`FocalRAW-v1.2.2-macos-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-macos-x86_64.zip) | ORT `1.19.2`, `minos=11.0` | CI build (GUI untested) |
 
-> Checksums: [`SHA256SUMS.txt`](https://github.com/mattari377h/focalraw/releases/download/v1.2.0/SHA256SUMS.txt) · 32-bit `x86` is not supported.
+> Checksums: [`SHA256SUMS.txt`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/SHA256SUMS.txt) · 32-bit `x86` is not supported.
 
 <details>
 <summary><strong>Windows 導入手順</strong></summary>
 
-1. `FocalRAW-v1.2.0-windows-x86_64.zip` を展開。
+1. `FocalRAW-v1.2.2-windows-x86_64.zip` を展開。
 2. **`focalraw.exe`** をダブルクリック（単一バイナリ・追加 DLL / Python 不要、`Yu Gothic` / `Meiryo` 自動読込）。
 3. 設定・学習プロファイル・AI モデルは `%USERPROFILE%\.image_editor_data\` に保存されます。
 </details>
@@ -41,8 +41,8 @@ No Python runtime. No cloud upload. No telemetry. **Japanese & English (`JA / EN
 
 1. 展開して実行（実行権限 `+x` 保持済み、`FocalRAW.desktop` 同梱）：
    ```bash
-   tar -xzf FocalRAW-v1.2.0-linux-x86_64.tar.gz
-   ./FocalRAW-v1.2.0-linux-x86_64/focalraw
+   tar -xzf FocalRAW-v1.2.2-linux-x86_64.tar.gz
+   ./FocalRAW-linux-x86_64/focalraw
    ```
 2. ソースビルドする場合：
    ```bash
@@ -52,9 +52,9 @@ No Python runtime. No cloud upload. No telemetry. **Japanese & English (`JA / EN
 </details>
 
 <details>
-<summary><strong>macOS 導入手順（Apple Silicon 13.4+ / Intel 11.0+）</strong></summary>
+<summary><strong>macOS 導入手順（Apple Silicon 11.0+ / Intel 11.0+）</strong></summary>
 
-1. ご利用の Mac に合わせて `arm64`（M1〜M4、macOS 13.4+）または `x86_64`（Intel、macOS 11.0+ Big Sur 以降・公式 `libonnxruntime.1.19.2.dylib` 同梱・Homebrew 不要）を展開し、`FocalRAW.app` を取り出します。
+1. ご利用の Mac に合わせて `arm64`（M1〜M4、macOS 11.0+ Big Sur 以降）または `x86_64`（Intel、macOS 11.0+ Big Sur 以降）を展開し、`FocalRAW.app` を取り出します（公式 `libonnxruntime.1.19.2.dylib` 同梱・Homebrew 不要）。
 2. ad-hoc 署名（Apple 未公証）のため、初回のみ検疫属性を外して起動します：
    ```bash
    xattr -dr com.apple.quarantine FocalRAW.app
@@ -79,7 +79,8 @@ Live GUI recording (`ISNet 1024` / `De-halo` / `CLIPSeg` text select / `SegForme
   - **5 cutout modes**: `Auto`, `BiRefNet-lite HQ`, `ISNet 1024 (Fast HQ)`, `FocalRAW v4`, `Fast K-Means` (zero-model fallback).
   - **Selection & Cleanup**: `SegFormer-B2` class select, `CLIPSeg` text select, `MobileSAM` multi-click select (with strict-prefix `low_res_masks` reuse & positive-point-preserving island cleanup), Guided Filter edge refine, RGB edge de-halo, `LaMa` object removal.
   - **Optional models**: Place ONNX files in `$FOCALRAW_MODELS_DIR`, `<exe_dir>/models/`, or `~/.image_editor_data/models/`. Without models, FocalRAW launches immediately and uses `fast_kmeans`.
-- **Personal Edit Style Learning (`style_ai v3`)**: Learns your editable sliders and tone curve distribution per scene locally (`~/.image_editor_data/user_profiles/`, `0600`), supports style export/import, batch auto-edit, and privacy-preserving `(ai_proposed, human_final)` delta logging (`style_eval`).
+- **Personal Edit Style Learning (`style_ai v3`)**: Learns your editable sliders and tone curve distribution per scene locally (`~/.image_editor_data/user_profiles/`, `0600` atomic backup & corrupt-file protection), supports recency weighting, adaptive Ridge, scene maturity readout, style export/import, batch auto-edit, and privacy-preserving `(ai_proposed, human_final)` delta logging (`style_eval`).
+- **Opt-in Update Notifier (`updater.rs`)**: Checks GitHub Releases **only when clicked** (single redirect-free HTTPS GET, strict semver anti-rollback & URL allowlist; never auto-downloads or executes binaries).
 - **Export & Project Formats**: JPEG (quality `50–100`), PNG (`8/16-bit`), TIFF (`8/16-bit` container from 8-bit base), WebP, **Adobe XMP sidecar (`.xmp`, `crs:*` + lossless `focalraw:*` round-trip)**, lossless metadata sidecar (`.json`), and self-contained multi-layer project files (**`.focalraw`**, PNG+mask lossless).
 - **AI-Native Local Bridge & MCP (`focalraw --mcp`)**: Strictly `127.0.0.1` loopback with `0600` bearer token so humans and AI agents share the exact same live canvas. Run `focalraw --mcp` for a pure-Rust stdio MCP server (17 tools, zero Python/Node).
 - **License-Audited Model Registry (`model_manager`)**: Flags `BiRefNet-lite` (MIT), `ISNet` (Apache-2.0 open weights), `MobileSAM` (Apache-2.0), `CLIPSeg` (MIT), and `FocalRAW v4` (MIT) as permissive; `SegFormer-B2` (NVIDIA non-commercial weights) and `LaMa` (ambiguous) are marked **user-supplied only / non-auto-download**.
@@ -123,8 +124,8 @@ Binds strictly to `127.0.0.1` (ephemeral port, `0600` bearer token at `~/.image_
 
 ### Known Limitations
 - **RAW proprietary variants**: Unimplemented compressed formats (e.g., Nikon Z 8 `HE`/`HE*` 8-bit) fall back to full-resolution embedded JPEG (`8256×5504`) with a status-bar notice.
-- **License notice**: FocalRAW source is MIT; `rawler` is LGPL-2.1. Intel Mac build bundles unmodified Microsoft ONNX Runtime `1.19.2` (MIT, `minos=11.0`).
-- **OS GUI verification**: Verified on real Linux X11 (`glow`) and Windows 11 Build `26300`. macOS ARM64 (`13.4+`) & Intel (`11.0+`) builds are verified via CI (`otool -L`, `lipo -info`, `LC_BUILD_VERSION minos`, `--version` on native Intel); physical Mac GUI testing is pending.
+- **License notice**: FocalRAW source is MIT; `rawler` is LGPL-2.1. macOS `arm64` & `x86_64` builds bundle unmodified Microsoft ONNX Runtime `1.19.2` (MIT, `minos=11.0`).
+- **OS GUI verification**: Verified on real Linux X11 (`glow`) and Windows 11 Build `26300`. macOS ARM64 (`11.0+`) & Intel (`11.0+`) builds are verified via CI (`otool -L`, `lipo -info`, `LC_BUILD_VERSION minos`, `--version`); physical Mac GUI testing is pending.
 </details>
 
 ## Build from Source

@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.2.2 — 2026-12-30
+- **macOS 11.0+ Apple Silicon (`arm64`) Support**: Aligned Apple Silicon build to official Microsoft ORT `1.19.2` (`minos=11.0`, dynamic `@rpath` bundle), matching Intel Mac (`macOS 11.0+`).
+- **CI / Packaging Fix**: Applied `cargo fmt` fixes (`xmp.rs`, `project.rs`, `mcp.rs`, `app.rs`, `style_eval.rs`) and switched `build.yml` `Info.plist` version strings to read `Cargo.toml` dynamically.
+- **Docs**: Updated `README.md` download table and install notes for `v1.2.2` (`macOS 11.0+` on both `arm64` and `x86_64`).
+
 ## v1.2.1 — 2026-12-30
 ### Added & Improved
 - **Original App Icon (`S2`)**: Split-wipe `F` icon (`2048px 2×AA`) wired across runtime window (`ViewportBuilder::with_icon`), Linux (`.desktop` + `focalraw.png`), Windows (`focalraw.ico`), and macOS (`FocalRAW.icns` + `CFBundleIconFile`).

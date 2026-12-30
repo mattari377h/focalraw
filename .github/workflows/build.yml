@@ -116,6 +116,7 @@ jobs:
               done
               iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/FocalRAW.icns"
             fi
+            VER="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
             printf '%s\n' \
               '<?xml version="1.0" encoding="UTF-8"?>' \
               '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
@@ -127,8 +128,8 @@ jobs:
               '  <key>CFBundleExecutable</key><string>focalraw</string>' \
               '  <key>CFBundleIconFile</key><string>FocalRAW</string>' \
               '  <key>CFBundlePackageType</key><string>APPL</string>' \
-              '  <key>CFBundleShortVersionString</key><string>1.2.1</string>' \
-              '  <key>CFBundleVersion</key><string>1.2.1</string>' \
+              "  <key>CFBundleShortVersionString</key><string>${VER}</string>" \
+              "  <key>CFBundleVersion</key><string>${VER}</string>" \
               '  <key>LSMinimumSystemVersion</key><string>11.0</string>' \
               '  <key>NSHighResolutionCapable</key><true/>' \
               '  <key>NSHumanReadableCopyright</key><string>MIT License</string>' \
