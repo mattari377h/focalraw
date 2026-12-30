@@ -20,9 +20,63 @@ pub const PCT_DIM: usize = 7;
 pub const MIN_FT_SAMPLES: usize = 5;
 const MAX_HISTORY: usize = 200;
 const RIDGE_LAMBDA: f64 = 0.6;
+const RECENCY_TAU: f64 = 60.0;
 const PCT_PROBS: [f64; PCT_DIM] = [0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95];
 
-/// Sanitize username to prevent path traversal (`../`, `/`, `\`, hidden dotfiles, NUL).
+#[inline]
+fn recency_weight(idx: usize, len: usize) -> f64 {
+    let age = len.saturating_sub(1).saturating_sub(idx) as f64;
+    0.5 + 0.5 * (-age / RECENCY_TAU).exp()
+}
+
+#[inline]
+fn adaptive_ridge_lambda(n: usize) -> f64 {
+    RIDGE_LAMBDA + 6.0 / (n.max(1) as f64)
+}
+
+/// Human-readable learning maturity label for a given scene genre sample count.
+pub fn scene_confidence_label(scene_n: usize, en: bool) -> &'static str {
+    match (en, scene_n) {
+        (true, 0) => "unseen",
+        (true, 1..=4) => "early",
+        (true, 5..=14) => "adapting",
+        (true, _) => "mature",
+        (false, 0) => "未学習",
+        (false, 1..=4) => "学習初期",
+        (false, 5..=14) => "適応中",
+        (false, _) => "定着",
+    }
+}
+
+fn is_windows_reserved_name(s: &str) -> bool {
+    matches!(
+        s.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Sanitize username to prevent path traversal (`../`, `/`, `\`, hidden dotfiles, NUL, Windows reserved names).
 pub fn sanitize_username(username: &str) -> String {
     let cleaned: String = username
         .chars()
@@ -31,6 +85,8 @@ pub fn sanitize_username(username: &str) -> String {
         .collect();
     if cleaned.is_empty() {
         "default".into()
+    } else if is_windows_reserved_name(&cleaned) {
+        format!("profile_{cleaned}")
     } else {
         cleaned
     }
@@ -519,6 +575,61 @@ fn read_history(path: &Path) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// Atomically write bytes to `target` via a sibling temporary file (`0600` on Unix from creation).
+fn write_bytes_atomic_0600(target: &Path, tmp_ext: &str, bytes: &[u8]) -> Result<(), String> {
+    let tmp = target.with_extension(tmp_ext);
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut f = opts.open(&tmp).map_err(|e| format!("open tmp: {e}"))?;
+    f.write_all(bytes).map_err(|e| format!("write: {e}"))?;
+    f.sync_all().map_err(|e| format!("sync: {e}"))?;
+    drop(f);
+    fs::rename(&tmp, target).map_err(|e| format!("rename: {e}"))?;
+    Ok(())
+}
+
+/// Strictly load an existing profile before writing, refusing to clobber corrupt/empty/unreadable data.
+fn read_history_for_update(path: &Path) -> Result<Vec<Value>, String> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read(path).map_err(|e| format!("read existing profile: {e}"))?;
+    let text = std::str::from_utf8(&raw).ok();
+    if let Some(s) = text {
+        if !s.trim().is_empty() {
+            if let Ok(val) = serde_json::from_str::<Value>(s) {
+                return Ok(val
+                    .get("edit_history")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default());
+            }
+        }
+    }
+    let bak = path.with_extension("json.corrupt.bak");
+    if !bak.exists() {
+        let _ = write_bytes_atomic_0600(&bak, "json.corrupt.bak.tmp", &raw);
+    }
+    Err(format!(
+        "refusing to overwrite unreadable/empty profile (preserved at {})",
+        bak.display()
+    ))
+}
+
+/// Preserve the previous valid profile atomically as `<user>.json.bak` (`0600` on Unix).
+fn backup_existing_profile(path: &Path) {
+    if path.is_file() {
+        if let Ok(raw) = fs::read(path) {
+            if !raw.is_empty() {
+                let bak = path.with_extension("json.bak");
+                let _ = write_bytes_atomic_0600(&bak, "json.bak.tmp", &raw);
+            }
+        }
+    }
+}
+
 /// Record a user edit pair: before-image 40-dim features + scene genre + before/after luminance
 /// percentiles (p05..p95) + 8 editable sliders + RGB tone curve. Written atomically (`0700`/`0600`).
 pub fn record_user_style_pair_in_dir(
@@ -535,7 +646,7 @@ pub fn record_user_style_pair_in_dir(
         let _ = fs::set_permissions(base_dir, fs::Permissions::from_mode(0o700));
     }
     let path = profile_path_for(base_dir, username);
-    let mut hist = read_history(&path);
+    let mut hist = read_history_for_update(&path)?;
     let feat = extract_image_features(before_preview);
     let scene = classify_scene(&feat);
     let before_pcts: [f32; PCT_DIM] = feat[16..23].try_into().unwrap_or([0.0; PCT_DIM]);
@@ -585,35 +696,34 @@ pub fn record_user_style_pair_in_dir(
         "version": 3,
         "edit_history": hist,
     });
-    let tmp = path.with_extension("json.tmp");
-    let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    opts.mode(0o600);
-    let mut f = opts.open(&tmp).map_err(|e| format!("open tmp: {e}"))?;
     let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| format!("json: {e}"))?;
-    f.write_all(&bytes).map_err(|e| format!("write: {e}"))?;
-    f.sync_all().map_err(|e| format!("sync: {e}"))?;
-    drop(f);
-    fs::rename(&tmp, &path).map_err(|e| format!("rename: {e}"))?;
+    backup_existing_profile(&path);
+    write_bytes_atomic_0600(&path, "json.tmp", &bytes)?;
 
+    let scene_n = hist
+        .iter()
+        .filter(|e| e.get("scene").and_then(|v| v.as_str()) == Some(scene))
+        .count();
     let sc_lbl = scene_label(scene, en);
+    let conf_lbl = scene_confidence_label(scene_n, en);
     let mode = if v3_n >= MIN_FT_SAMPLES {
         if en {
             format!(
-                "Style learned [{sc_lbl}] (FT+Tone active: n={v3_n}/{})",
+                "Style learned [{sc_lbl}: {scene_n} {conf_lbl}] (FT+Tone active: n={v3_n}/{})",
                 hist.len()
             )
         } else {
             format!(
-                "スタイル学習済 [{sc_lbl}] (系統+明度分布FT有効: n={v3_n}/{})",
+                "スタイル学習済 [{sc_lbl}: {scene_n}件 {conf_lbl}] (系統+明度分布FT有効: n={v3_n}/{})",
                 hist.len()
             )
         }
     } else if en {
-        format!("Style saved [{sc_lbl}] ({feat_n}/{MIN_FT_SAMPLES} to enable FT)")
+        format!(
+            "Style saved [{sc_lbl}: {scene_n} {conf_lbl}] ({feat_n}/{MIN_FT_SAMPLES} to enable FT)"
+        )
     } else {
-        format!("スタイル記録済 [{sc_lbl}] ({feat_n}/{MIN_FT_SAMPLES} でFT有効)")
+        format!("スタイル記録済 [{sc_lbl}: {scene_n}件 {conf_lbl}] ({feat_n}/{MIN_FT_SAMPLES} でFT有効)")
     };
     Ok((hist.len(), feat_n, mode))
 }
@@ -714,18 +824,23 @@ pub fn predict_user_style_in_dir_lang(
         let mut v3_adj_samples = Vec::new();
         let mut v3_pct_samples = Vec::new();
         let mut v2_samples = Vec::new();
+        let mut same_scene_n = 0usize;
         let mut sum = [0.0f64; 8];
+        let mut w_sum = 0.0f64;
         let mut count = 0usize;
+        let hist_len = hist.len();
 
-        for entry in &hist {
+        for (idx, entry) in hist.iter().enumerate() {
             let a = entry.get("adjustments").or_else(|| entry.get("end_state"));
             let Some(obj) = a.and_then(|v| v.as_object()) else {
                 continue;
             };
+            let rec_w = recency_weight(idx, hist_len);
             let y = parse_adj_obj(obj);
             for i in 0..8 {
-                sum[i] += y[i];
+                sum[i] += rec_w * y[i];
             }
+            w_sum += rec_w;
             count += 1;
             if let (Some(ft), Some(ap)) = (
                 parse_vec_len(entry, "features", FEATURE_DIM),
@@ -740,23 +855,27 @@ pub fn predict_user_style_in_dir_lang(
                     .get("scene")
                     .and_then(|v| v.as_str())
                     .unwrap_or("general");
-                let genre_boost = if e_scene == q_scene { 2.5 } else { 1.0 };
-                let weight = genre_boost * (0.25 + (-dist2 / 1.5).exp());
+                let genre_boost = if e_scene == q_scene {
+                    same_scene_n += 1;
+                    2.5
+                } else {
+                    1.0
+                };
+                let weight = rec_w * genre_boost * (0.25 + (-dist2 / 1.5).exp());
                 let ap_arr: [f64; PCT_DIM] = ap.try_into().unwrap_or([0.0; PCT_DIM]);
                 v3_adj_samples.push((ft.clone(), y, weight));
                 v3_pct_samples.push((ft, ap_arr, weight));
             } else if let Some(ft24) = parse_vec_len(entry, "features", LEGACY_FEATURE_DIM_V2) {
-                v2_samples.push((ft24, y, 1.0));
+                v2_samples.push((ft24, y, rec_w));
             }
         }
 
         if v3_adj_samples.len() >= MIN_FT_SAMPLES {
-            if let Some(pred_y) = predict_weighted_ridge(&v3_adj_samples, &query_v3, RIDGE_LAMBDA) {
+            let lam = adaptive_ridge_lambda(v3_adj_samples.len());
+            if let Some(pred_y) = predict_weighted_ridge(&v3_adj_samples, &query_v3, lam) {
                 let mut adj = vec_to_adj(pred_y);
                 let mut curve_applied = false;
-                if let Some(pred_pcts) =
-                    predict_weighted_ridge(&v3_pct_samples, &query_v3, RIDGE_LAMBDA)
-                {
+                if let Some(pred_pcts) = predict_weighted_ridge(&v3_pct_samples, &query_v3, lam) {
                     let slider_img = crate::pipeline::apply_adjustments(preview, &adj);
                     let slider_pcts = extract_lum_percentiles(&slider_img);
                     if let Some(tc) = synthesize_tone_curve(&slider_pcts, &pred_pcts) {
@@ -764,15 +883,16 @@ pub fn predict_user_style_in_dir_lang(
                         curve_applied = true;
                     }
                 }
+                let conf_lbl = scene_confidence_label(same_scene_n, en);
                 let msg = if en {
                     format!(
-                        "Personal Style FT [{sc_lbl}] ({name}, n={}, curve={})",
+                        "Personal Style FT [{sc_lbl}: {same_scene_n} {conf_lbl}] ({name}, n={}, curve={})",
                         v3_adj_samples.len(),
                         if curve_applied { "on" } else { "off" }
                     )
                 } else {
                     format!(
-                        "個人スタイルFT [{sc_lbl}] ({name}, n={}, カーブ={})",
+                        "個人スタイルFT [{sc_lbl}: {same_scene_n}件 {conf_lbl}] ({name}, n={}, カーブ={})",
                         v3_adj_samples.len(),
                         if curve_applied { "適用" } else { "なし" }
                     )
@@ -782,7 +902,8 @@ pub fn predict_user_style_in_dir_lang(
         }
         if v2_samples.len() >= MIN_FT_SAMPLES {
             let q24 = &query_v3[..LEGACY_FEATURE_DIM_V2];
-            if let Some(pred) = predict_weighted_ridge(&v2_samples, q24, RIDGE_LAMBDA) {
+            let lam = adaptive_ridge_lambda(v2_samples.len());
+            if let Some(pred) = predict_weighted_ridge(&v2_samples, q24, lam) {
                 let msg = if en {
                     format!("Personal Style FT v2 ({name}, n={})", v2_samples.len())
                 } else {
@@ -792,7 +913,8 @@ pub fn predict_user_style_in_dir_lang(
             }
         }
         if count >= 1 {
-            let mean = sum.map(|s| s / count as f64);
+            let denom = w_sum.max(1e-9);
+            let mean = sum.map(|s| s / denom);
             let msg = if en {
                 format!("Style mean ({name}, n={count})")
             } else {
@@ -886,17 +1008,9 @@ pub fn import_profile_json(in_path: &Path, username: &str) -> Result<usize, Stri
         "edit_history": trimmed,
     });
     let dest = profile_path_for(&dir, username);
-    let tmp = dest.with_extension("json.tmp");
-    let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    opts.mode(0o600);
-    let mut f = opts.open(&tmp).map_err(|e| format!("open tmp: {e}"))?;
     let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| format!("json: {e}"))?;
-    f.write_all(&bytes).map_err(|e| format!("write: {e}"))?;
-    f.sync_all().map_err(|e| format!("sync: {e}"))?;
-    drop(f);
-    fs::rename(&tmp, &dest).map_err(|e| format!("rename: {e}"))?;
+    backup_existing_profile(&dest);
+    write_bytes_atomic_0600(&dest, "json.tmp", &bytes)?;
     Ok(trimmed.len())
 }
 
@@ -937,10 +1051,94 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_profile_is_backed_up_and_never_clobbered() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = profile_path_for(dir.path(), "tester");
+        fs::write(&p, "{broken json").unwrap();
+        let img = make_scene_img([120, 120, 120], [100, 100, 100], [80, 80, 80]);
+        let adj = Adjustments::default();
+        let res = record_user_style_pair_in_dir(dir.path(), "tester", &img, None, &adj, true);
+        assert!(res.is_err());
+        assert_eq!(fs::read_to_string(&p).unwrap(), "{broken json");
+        let corrupt_bak = p.with_extension("json.corrupt.bak");
+        assert!(corrupt_bak.is_file());
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(&corrupt_bak).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // Second corrupt save must not overwrite the original .corrupt.bak
+        fs::write(&p, "{different broken").unwrap();
+        let res2 = record_user_style_pair_in_dir(dir.path(), "tester", &img, None, &adj, true);
+        assert!(res2.is_err());
+        assert_eq!(fs::read_to_string(&corrupt_bak).unwrap(), "{broken json");
+
+        // Empty truncated file must also be refused rather than silently wiped
+        let p_empty = profile_path_for(dir.path(), "empty_user");
+        fs::write(&p_empty, "").unwrap();
+        let res3 = record_user_style_pair_in_dir(dir.path(), "empty_user", &img, None, &adj, true);
+        assert!(res3.is_err());
+        assert!(p_empty.with_extension("json.corrupt.bak").is_file());
+    }
+
+    #[test]
     fn sanitize_blocks_traversal() {
         assert_eq!(sanitize_username("../etc/passwd"), "etcpasswd");
         assert_eq!(sanitize_username(".."), "default");
         assert_eq!(sanitize_username("miru_01-ok"), "miru_01-ok");
+        assert_eq!(sanitize_username("CON"), "profile_CON");
+        assert_eq!(sanitize_username("nul"), "profile_nul");
+        assert_eq!(sanitize_username("COM1"), "profile_COM1");
+        assert_eq!(sanitize_username("lpt9"), "profile_lpt9");
+    }
+
+    #[test]
+    fn atomic_backup_and_recency_adaptation_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = make_scene_img([95, 165, 240], [120, 130, 110], [65, 95, 55]);
+        // Old habit: cool temperature (-30) for 40 edits
+        let old_adj = Adjustments {
+            temperature: -30,
+            exposure: -0.2,
+            ..Adjustments::default()
+        };
+        for _ in 0..40 {
+            record_user_style_pair_in_dir(dir.path(), "evolving", &img, None, &old_adj, true)
+                .unwrap();
+        }
+        let bak = profile_path_for(dir.path(), "evolving").with_extension("json.bak");
+        assert!(bak.is_file());
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(&bak).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let (pred_early, _) = predict_user_style_in_dir_lang(dir.path(), "evolving", &img, true);
+        assert!(
+            pred_early.temperature < -20,
+            "pred={}",
+            pred_early.temperature
+        );
+
+        // Recent habit shift: warm temperature (+30) for 40 edits -> recency weighting pulls prediction positive
+        let new_adj = Adjustments {
+            temperature: 30,
+            exposure: 0.4,
+            ..Adjustments::default()
+        };
+        for _ in 0..40 {
+            record_user_style_pair_in_dir(dir.path(), "evolving", &img, None, &new_adj, true)
+                .unwrap();
+        }
+        let (pred_late, msg_late) =
+            predict_user_style_in_dir_lang(dir.path(), "evolving", &img, true);
+        assert!(
+            pred_late.temperature > 0,
+            "expected recency shift > 0, got {}",
+            pred_late.temperature
+        );
+        assert!(msg_late.contains("mature"), "msg={msg_late}");
     }
 
     #[test]

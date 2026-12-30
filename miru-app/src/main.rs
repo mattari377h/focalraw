@@ -1,6 +1,7 @@
 mod app;
 mod bridge;
 mod i18n;
+mod updater;
 mod widgets;
 
 use app::MiruPhotoApp;

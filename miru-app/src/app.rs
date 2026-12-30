@@ -1,5 +1,8 @@
 use crate::bridge::{AgentBridge, BridgeRequest};
 use crate::i18n::Lang;
+use crate::updater::{
+    check_latest_release, is_safe_release_url, UpdateCheckOutcome, RELEASES_PAGE_URL,
+};
 use crate::widgets::{
     apply_flat_dark_theme, draw_checkerboard, load_japanese_fonts, tone_curve_widget, ACCENT,
     BG_BASE, BG_PANEL, BG_WIDGET, BORDER, TEXT, TEXT_MUTED,
@@ -141,6 +144,11 @@ pub struct MiruPhotoApp {
     status_msg: String,
     bridge: Option<AgentBridge>,
     pending_shot_reply: Option<(mpsc::Sender<(u16, Value)>, PathBuf)>,
+
+    // Opt-in Update Notifier (never auto-runs on startup, never downloads binaries)
+    update_rx: Option<Receiver<UpdateCheckOutcome>>,
+    update_checking: bool,
+    update_available: Option<(String, String)>,
 }
 
 impl MiruPhotoApp {
@@ -241,6 +249,9 @@ impl MiruPhotoApp {
             ),
             bridge,
             pending_shot_reply: None,
+            update_rx: None,
+            update_checking: false,
+            update_available: None,
         };
 
         // Load CLI startup paths immediately
@@ -1731,6 +1742,65 @@ impl eframe::App for MiruPhotoApp {
             }
         }
 
+        // Drain opt-in update check result (never blocks UI)
+        if let Some(rx) = &self.update_rx {
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    self.update_checking = false;
+                    self.update_rx = None;
+                    let en = self.lang == Lang::En;
+                    match outcome {
+                        UpdateCheckOutcome::UpToDate { current } => {
+                            self.update_available = None;
+                            self.status_msg = if en {
+                                format!("FocalRAW v{current} is up to date.")
+                            } else {
+                                format!("FocalRAW v{current} は最新です。")
+                            };
+                        }
+                        UpdateCheckOutcome::NoStableRelease { current } => {
+                            self.update_available = None;
+                            self.status_msg = if en {
+                                format!("No stable release newer than v{current} yet.")
+                            } else {
+                                format!("v{current} より新しい安定版リリースはまだありません。")
+                            };
+                        }
+                        UpdateCheckOutcome::Available { latest, url } => {
+                            self.status_msg = if en {
+                                format!("Update available: {latest} (click badge to open Releases)")
+                            } else {
+                                format!(
+                                    "新しいバージョン {latest} があります（右上のボタンから開く）"
+                                )
+                            };
+                            self.update_available = Some((latest, url));
+                        }
+                        UpdateCheckOutcome::RateLimited => {
+                            self.status_msg = if en {
+                                "Update check rate-limited by GitHub API. Try later.".into()
+                            } else {
+                                "GitHub API の回数制限中です。時間を置いて再試行してください。"
+                                    .into()
+                            };
+                        }
+                        UpdateCheckOutcome::Error(e) => {
+                            self.status_msg = if en {
+                                format!("Update check failed: {e}")
+                            } else {
+                                format!("更新確認に失敗しました: {e}")
+                            };
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.update_checking = false;
+                    self.update_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
         self.handle_dropped_files(ctx);
         self.poll_bridge(ctx);
         self.handle_shortcuts(ctx);
@@ -1932,6 +2002,55 @@ impl eframe::App for MiruPhotoApp {
                                 Lang::Ja
                             };
                             self.save_prefs_now();
+                        }
+                        if let Some((ref ver, ref url)) = self.update_available.clone() {
+                            let lbl = if self.lang == Lang::En {
+                                format!("Get {ver}")
+                            } else {
+                                format!("{ver} を開く")
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(lbl).color(BG_BASE).small())
+                                        .fill(ACCENT),
+                                )
+                                .on_hover_text(self.lang.t(
+                                    "公式 GitHub Releases ページを開きます（自動DL・実行はしません）",
+                                    "Open official GitHub Releases page (no auto-download/exec)",
+                                ))
+                                .clicked()
+                            {
+                                let target = if is_safe_release_url(url) {
+                                    url.as_str()
+                                } else {
+                                    RELEASES_PAGE_URL
+                                };
+                                ctx.open_url(egui::OpenUrl::new_tab(target));
+                            }
+                        } else {
+                            let upd_lbl = if self.update_checking {
+                                self.lang.t("確認中...", "Checking...")
+                            } else {
+                                self.lang.t("更新確認", "Updates")
+                            };
+                            if ui
+                                .add_enabled(!self.update_checking, egui::Button::new(RichText::new(upd_lbl).small()))
+                                .on_hover_text(self.lang.t(
+                                    "押した時だけ GitHub Releases の最新安定版を確認します（自動送信なし）",
+                                    "Checks GitHub Releases only when clicked (offline otherwise)",
+                                ))
+                                .clicked()
+                            {
+                                let (tx, rx) = mpsc::channel();
+                                self.update_rx = Some(rx);
+                                self.update_checking = true;
+                                let repaint_ctx = ctx.clone();
+                                thread::spawn(move || {
+                                    let res = check_latest_release(env!("CARGO_PKG_VERSION"));
+                                    let _ = tx.send(res);
+                                    repaint_ctx.request_repaint();
+                                });
+                            }
                         }
                         ui.label(
                             RichText::new(format!(
