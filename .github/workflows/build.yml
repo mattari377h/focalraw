@@ -26,10 +26,6 @@ jobs:
             artifact_name: focalraw-macos-arm64
             bin_path: target/release/focalraw
             app_zip: FocalRAW-macos-arm64.app.zip
-          - os: macos-15-intel
-            artifact_name: focalraw-macos-x86_64
-            bin_path: target/release/focalraw
-            app_zip: FocalRAW-macos-x86_64.app.zip
 
     steps:
       - uses: actions/checkout@v4
@@ -171,9 +167,6 @@ jobs:
           fi
           if [ -f release-assets/focalraw-macos-arm64/FocalRAW-macos-arm64.app.zip ]; then
             cp release-assets/focalraw-macos-arm64/FocalRAW-macos-arm64.app.zip "$OUT/FocalRAW-${TAG}-macos-arm64.zip"
-          fi
-          if [ -f release-assets/focalraw-macos-x86_64/FocalRAW-macos-x86_64.app.zip ]; then
-            cp release-assets/focalraw-macos-x86_64/FocalRAW-macos-x86_64.app.zip "$OUT/FocalRAW-${TAG}-macos-x86_64.zip"
           fi
           (cd "$OUT" && sha256sum FocalRAW-* > SHA256SUMS.txt)
           ls -lh "$OUT/"

@@ -19,7 +19,7 @@ Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust
 | **Windows** 11 (OpenGL `glow`) | `x86_64` | `FocalRAW-v1.2.0-windows-x86_64.zip` | **Available** (`v1.2.0` pre-release) | Verified (Build `26300`, `42 MB`) | Yu Gothic / Meiryo |
 | **Linux** (X11 / OpenGL `glow`) | `x86_64` | `FocalRAW-v1.2.0-linux-x86_64.tar.gz` | **Available** (`v1.2.0` pre-release) | Verified (full AI suite, 90.5 MP RAW/JPEG) | Noto CJK |
 | **macOS** 13.4+ (Apple Silicon) | `arm64` | `FocalRAW-v1.2.0-macos-arm64.zip` | **Available** (`v1.2.0` pre-release; Codemagic `mac_mini_m2` verified `53ac90c`) | Untested on physical Mac GUI (`otool -L` / `--version` OK) | Hiragino Sans / PingFang |
-| **macOS** 13.4+ (Intel) | `x86_64` | `FocalRAW-v1.2.0-macos-x86_64.zip` | Pending CI (GitHub runner capacity `2026-12-29`) | Untested on physical Mac | Hiragino Sans / PingFang |
+| **macOS** (Intel) | `x86_64` | — | **Unsupported** (`ort-sys 2.0.0-rc.15` has no `x86_64-apple-darwin` prebuilt binary) | — | — |
 
 > **Note**: Each Release file is a **single-layer** archive ready to unpack and run (zero double-zip). Linux `.tar.gz` preserves executable permissions and includes `FocalRAW.desktop`. macOS `.app` bundles will be ad-hoc signed (`codesign --sign -`, **not** Apple-notarized).
 
@@ -43,8 +43,8 @@ Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust
    cargo test --release && cargo build --release
    ```
 
-### macOS (`arm64` Apple Silicon / `x86_64` Intel)
-- **Apple Silicon (`arm64`)**: Download `FocalRAW-v1.2.0-macos-arm64.zip` (~15.8 MB, single-layer `FocalRAW.app`) from [**Releases**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.0). *(Intel `x86_64` build is still pending GitHub runner capacity.)*
+### macOS 13.4+ (`arm64` Apple Silicon)
+- **Apple Silicon (`arm64`)**: Download `FocalRAW-v1.2.0-macos-arm64.zip` (~15.8 MB, single-layer `FocalRAW.app`) from [**Releases**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.0). *(Intel `x86_64` Macs are currently unsupported because `ort-sys 2.0.0-rc.15` ships no `x86_64-apple-darwin` prebuilt binaries.)*
 - Clear quarantine once (ad-hoc signed, not Apple-notarized), then open:
    ```bash
    xattr -dr com.apple.quarantine FocalRAW.app
