@@ -40,7 +40,11 @@ pub fn compute_slider_delta(ai: &Adjustments, human: &Adjustments) -> (usize, us
         ((human.saturation - ai.saturation).abs(), 2.0, 0.02),
         ((human.shadows - ai.shadows).abs() as f32, 200.0, 2.0),
         ((human.highlights - ai.highlights).abs() as f32, 200.0, 2.0),
-        ((human.temperature - ai.temperature).abs() as f32, 200.0, 2.0),
+        (
+            (human.temperature - ai.temperature).abs() as f32,
+            200.0,
+            2.0,
+        ),
         ((human.tint - ai.tint).abs() as f32, 200.0, 2.0),
         ((human.sharpness - ai.sharpness).abs(), 3.0, 0.05),
         ((human.blur - ai.blur).abs(), 15.0, 0.1),
@@ -98,7 +102,9 @@ pub fn record_delta_in_dir(
     opts.create(true).append(true);
     #[cfg(unix)]
     opts.mode(0o600);
-    let mut f = opts.open(&path).map_err(|e| format!("open delta log: {e}"))?;
+    let mut f = opts
+        .open(&path)
+        .map_err(|e| format!("open delta log: {e}"))?;
     writeln!(f, "{line}").map_err(|e| format!("write delta log: {e}"))?;
     Ok(entry)
 }
@@ -149,7 +155,13 @@ pub fn record_delta(
     human_final: &Adjustments,
     elapsed_ms: u64,
 ) -> Result<DeltaEntry, String> {
-    record_delta_in_dir(&user_profile_dir(), username, ai_proposed, human_final, elapsed_ms)
+    record_delta_in_dir(
+        &user_profile_dir(),
+        username,
+        ai_proposed,
+        human_final,
+        elapsed_ms,
+    )
 }
 
 pub fn summarize_deltas(username: &str) -> DeltaSummary {

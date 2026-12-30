@@ -42,17 +42,42 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Fetch official Microsoft ONNX Runtime osx-arm64 (1.19.2, API 19, minos 11.0)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL -o /tmp/ort-arm64.tgz "https://github.com/microsoft/onnxruntime/releases/download/v1.19.2/onnxruntime-osx-arm64-1.19.2.tgz"
+          rm -rf /tmp/ort-arm64 && mkdir -p /tmp/ort-arm64
+          tar -xzf /tmp/ort-arm64.tgz -C /tmp/ort-arm64 --strip-components=1
+
       - name: Test (miru-core)
-        run: cargo test --release --lib
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            export MACOSX_DEPLOYMENT_TARGET=11.0
+            export ORT_LIB_PATH=/tmp/ort-arm64/lib
+            export ORT_PREFER_DYNAMIC_LINK=1
+          fi
+          cargo test --release --lib
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            export MACOSX_DEPLOYMENT_TARGET=11.0
+            export ORT_LIB_PATH=/tmp/ort-arm64/lib
+            export ORT_PREFER_DYNAMIC_LINK=1
+          fi
+          cargo clippy --all-targets -- -D warnings
 
       - name: Build release binary
         shell: bash
         run: |
           if [ "${{ runner.os }}" = "macOS" ]; then
-            export MACOSX_DEPLOYMENT_TARGET=13.4
+            export MACOSX_DEPLOYMENT_TARGET=11.0
+            export ORT_LIB_PATH=/tmp/ort-arm64/lib
+            export ORT_PREFER_DYNAMIC_LINK=1
           fi
           cargo build --release --bin focalraw
 
@@ -65,7 +90,20 @@ jobs:
             mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
             cp "${{ matrix.bin_path }}" "$APP/Contents/MacOS/focalraw"
             chmod +x "$APP/Contents/MacOS/focalraw"
-            if ls target/release/*.dylib 1>/dev/null 2>&1; then
+            if [ -d /tmp/ort-arm64/lib ]; then
+              ORT_REAL="$(find /tmp/ort-arm64/lib -maxdepth 1 -type f -name 'libonnxruntime*.dylib' | head -n1)"
+              ORT_BASE="$(basename "$ORT_REAL")"
+              cp "$ORT_REAL" "$APP/Contents/MacOS/$ORT_BASE"
+              chmod 755 "$APP/Contents/MacOS/$ORT_BASE"
+              install_name_tool -id "@rpath/$ORT_BASE" "$APP/Contents/MacOS/$ORT_BASE"
+              OLD_REF="$(otool -L "$APP/Contents/MacOS/focalraw" | awk '/libonnxruntime/{print $1; exit}')"
+              if [ -n "$OLD_REF" ] && [ "$OLD_REF" != "@rpath/$ORT_BASE" ]; then
+                install_name_tool -change "$OLD_REF" "@rpath/$ORT_BASE" "$APP/Contents/MacOS/focalraw"
+              fi
+              install_name_tool -add_rpath "@executable_path" "$APP/Contents/MacOS/focalraw" 2>/dev/null || true
+              ln -sf "$ORT_BASE" "$APP/Contents/MacOS/libonnxruntime.dylib"
+              codesign --force --sign - "$APP/Contents/MacOS/$ORT_BASE"
+            elif ls target/release/*.dylib 1>/dev/null 2>&1; then
               cp target/release/*.dylib "$APP/Contents/MacOS/"
             fi
             if [ -f packaging/icons/focalraw_1024.png ]; then
@@ -91,7 +129,7 @@ jobs:
               '  <key>CFBundlePackageType</key><string>APPL</string>' \
               '  <key>CFBundleShortVersionString</key><string>1.2.1</string>' \
               '  <key>CFBundleVersion</key><string>1.2.1</string>' \
-              '  <key>LSMinimumSystemVersion</key><string>13.4</string>' \
+              '  <key>LSMinimumSystemVersion</key><string>11.0</string>' \
               '  <key>NSHighResolutionCapable</key><true/>' \
               '  <key>NSHumanReadableCopyright</key><string>MIT License</string>' \
               '</dict>' \

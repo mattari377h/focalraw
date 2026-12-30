@@ -163,7 +163,9 @@ fn handle_jsonrpc(req: &Value) -> Option<Value> {
 
     Some(match result {
         Ok(res) => json!({ "jsonrpc": "2.0", "id": id, "result": res }),
-        Err((code, msg)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } }),
+        Err((code, msg)) => {
+            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } })
+        }
     })
 }
 
@@ -202,16 +204,25 @@ mod tests {
 
     #[test]
     fn mcp_initialize_and_tools_list_are_valid() {
-        let init = handle_jsonrpc(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).unwrap();
+        let init =
+            handle_jsonrpc(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))
+                .unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "focalraw-mcp");
         assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSION);
 
-        let list = handle_jsonrpc(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})).unwrap();
+        let list =
+            handle_jsonrpc(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}))
+                .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
         assert!(tools.iter().any(|t| t["name"] == "focalraw_export_xmp"));
-        assert!(tools.iter().any(|t| t["name"] == "focalraw_set_adjustments"));
+        assert!(tools
+            .iter()
+            .any(|t| t["name"] == "focalraw_set_adjustments"));
         assert!(tools.iter().any(|t| t["name"] == "focalraw_model_status"));
 
-        assert!(handle_jsonrpc(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
+        assert!(
+            handle_jsonrpc(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+                .is_none()
+        );
     }
 }

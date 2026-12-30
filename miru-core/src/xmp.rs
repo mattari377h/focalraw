@@ -39,7 +39,9 @@ fn format_curve_exact(pts: &[[f32; 2]]) -> String {
 /// are also stored under the `focalraw:` namespace for lossless round-trip import.
 pub fn build_xmp_string(adj: &Adjustments, source_path: Option<&Path>) -> String {
     let contrast = ((adj.contrast - 1.0) * 100.0).round().clamp(-100.0, 100.0) as i32;
-    let saturation = ((adj.saturation - 1.0) * 100.0).round().clamp(-100.0, 100.0) as i32;
+    let saturation = ((adj.saturation - 1.0) * 100.0)
+        .round()
+        .clamp(-100.0, 100.0) as i32;
     let sharpness = ((adj.sharpness - 1.0).max(0.0) * 40.0)
         .round()
         .clamp(0.0, 150.0) as i32;
@@ -50,7 +52,12 @@ pub fn build_xmp_string(adj: &Adjustments, source_path: Option<&Path>) -> String
         .unwrap_or_default();
     let wb_gains_attr = adj
         .wb_gains
-        .map(|g| format!("      focalraw:WbGains=\"{:.5},{:.5},{:.5}\"\n", g[0], g[1], g[2]))
+        .map(|g| {
+            format!(
+                "      focalraw:WbGains=\"{:.5},{:.5},{:.5}\"\n",
+                g[0], g[1], g[2]
+            )
+        })
         .unwrap_or_default();
 
     let mut xml = String::with_capacity(2048);
@@ -126,10 +133,22 @@ pub fn build_xmp_string(adj: &Adjustments, source_path: Option<&Path>) -> String
         format_curve_exact(&adj.tone_curves.luminosity)
     ));
     xml.push_str("    >\n");
-    xml.push_str(&format_curve_seq("crs:ToneCurvePV2012", &adj.tone_curves.luminosity));
-    xml.push_str(&format_curve_seq("crs:ToneCurvePV2012Red", &adj.tone_curves.red));
-    xml.push_str(&format_curve_seq("crs:ToneCurvePV2012Green", &adj.tone_curves.green));
-    xml.push_str(&format_curve_seq("crs:ToneCurvePV2012Blue", &adj.tone_curves.blue));
+    xml.push_str(&format_curve_seq(
+        "crs:ToneCurvePV2012",
+        &adj.tone_curves.luminosity,
+    ));
+    xml.push_str(&format_curve_seq(
+        "crs:ToneCurvePV2012Red",
+        &adj.tone_curves.red,
+    ));
+    xml.push_str(&format_curve_seq(
+        "crs:ToneCurvePV2012Green",
+        &adj.tone_curves.green,
+    ));
+    xml.push_str(&format_curve_seq(
+        "crs:ToneCurvePV2012Blue",
+        &adj.tone_curves.blue,
+    ));
     xml.push_str("    </rdf:Description>\n");
     xml.push_str("  </rdf:RDF>\n");
     xml.push_str("</x:xmpmeta>\n");

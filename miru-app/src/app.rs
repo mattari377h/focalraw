@@ -1606,14 +1606,17 @@ impl MiruPhotoApp {
             }
             "export_xmp" => {
                 let Some(p_str) = req.payload.get("path").and_then(|v| v.as_str()) else {
-                    let _ = req.reply.send((400, json!({"ok": false, "error": "missing path"})));
+                    let _ = req
+                        .reply
+                        .send((400, json!({"ok": false, "error": "missing path"})));
                     return;
                 };
                 if p_str.contains('\0') {
                     (400, json!({"ok": false, "error": "null byte in path"}))
                 } else if let Some(l) = self.doc.active_layer_ref() {
                     let src = self.doc.source_path.as_deref().map(Path::new);
-                    match miru_core::xmp::export_xmp_sidecar(&l.adjustments, src, Path::new(p_str)) {
+                    match miru_core::xmp::export_xmp_sidecar(&l.adjustments, src, Path::new(p_str))
+                    {
                         Ok(bytes) => (200, json!({"ok": true, "path": p_str, "bytes": bytes})),
                         Err(e) => (400, json!({"ok": false, "error": e.to_string()})),
                     }
@@ -1623,7 +1626,9 @@ impl MiruPhotoApp {
             }
             "import_xmp" => {
                 let Some(p_str) = req.payload.get("path").and_then(|v| v.as_str()) else {
-                    let _ = req.reply.send((400, json!({"ok": false, "error": "missing path"})));
+                    let _ = req
+                        .reply
+                        .send((400, json!({"ok": false, "error": "missing path"})));
                     return;
                 };
                 if p_str.contains('\0') {
@@ -1647,7 +1652,9 @@ impl MiruPhotoApp {
             }
             "save_project" => {
                 let Some(p_str) = req.payload.get("path").and_then(|v| v.as_str()) else {
-                    let _ = req.reply.send((400, json!({"ok": false, "error": "missing path"})));
+                    let _ = req
+                        .reply
+                        .send((400, json!({"ok": false, "error": "missing path"})));
                     return;
                 };
                 if p_str.contains('\0') {
@@ -1664,7 +1671,9 @@ impl MiruPhotoApp {
             }
             "load_project" => {
                 let Some(p_str) = req.payload.get("path").and_then(|v| v.as_str()) else {
-                    let _ = req.reply.send((400, json!({"ok": false, "error": "missing path"})));
+                    let _ = req
+                        .reply
+                        .send((400, json!({"ok": false, "error": "missing path"})));
                     return;
                 };
                 if p_str.contains('\0') {
@@ -1686,7 +1695,10 @@ impl MiruPhotoApp {
             "model_status" => {
                 let dirs = miru_core::neural_cutout::candidate_model_dirs();
                 let list = miru_core::model_manager::list_model_status(&dirs);
-                (200, json!({"ok": true, "models_dir": miru_core::model_manager::default_models_dir().to_string_lossy(), "models": list}))
+                (
+                    200,
+                    json!({"ok": true, "models_dir": miru_core::model_manager::default_models_dir().to_string_lossy(), "models": list}),
+                )
             }
             "style_eval_summary" => {
                 let sum = miru_core::style_eval::summarize_deltas(&self.username);
@@ -1800,7 +1812,9 @@ impl MiruPhotoApp {
                 .set_file_name(&def_name)
                 .add_filter(
                     "Images / XMP / Project",
-                    &["jpg", "jpeg", "png", "tif", "tiff", "webp", "xmp", "focalraw", "json"],
+                    &[
+                        "jpg", "jpeg", "png", "tif", "tiff", "webp", "xmp", "focalraw", "json",
+                    ],
                 )
                 .save_file()
             {

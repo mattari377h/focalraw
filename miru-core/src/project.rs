@@ -86,8 +86,10 @@ fn b64_decode(s: &str) -> Result<Vec<u8>, ExportError> {
     let num_chunks = chunks.len();
     for (ci, chunk) in chunks.iter().enumerate() {
         let is_last = ci + 1 == num_chunks;
-        let a = b64_val(chunk[0]).ok_or_else(|| ExportError::Invalid("invalid base64 char".into()))?;
-        let b = b64_val(chunk[1]).ok_or_else(|| ExportError::Invalid("invalid base64 char".into()))?;
+        let a =
+            b64_val(chunk[0]).ok_or_else(|| ExportError::Invalid("invalid base64 char".into()))?;
+        let b =
+            b64_val(chunk[1]).ok_or_else(|| ExportError::Invalid("invalid base64 char".into()))?;
         out.push((a << 2) | (b >> 4));
         if chunk[2] == b'=' {
             if !is_last || chunk[3] != b'=' {
@@ -114,14 +116,24 @@ fn b64_decode(s: &str) -> Result<Vec<u8>, ExportError> {
 fn encode_rgba_png(img: &RgbaImage) -> Result<Vec<u8>, ExportError> {
     let mut buf = Vec::new();
     let enc = PngEncoder::new(&mut buf);
-    enc.write_image(img.as_raw(), img.width(), img.height(), ExtendedColorType::Rgba8)?;
+    enc.write_image(
+        img.as_raw(),
+        img.width(),
+        img.height(),
+        ExtendedColorType::Rgba8,
+    )?;
     Ok(buf)
 }
 
 fn encode_gray_png(img: &GrayImage) -> Result<Vec<u8>, ExportError> {
     let mut buf = Vec::new();
     let enc = PngEncoder::new(&mut buf);
-    enc.write_image(img.as_raw(), img.width(), img.height(), ExtendedColorType::L8)?;
+    enc.write_image(
+        img.as_raw(),
+        img.width(),
+        img.height(),
+        ExtendedColorType::L8,
+    )?;
     Ok(buf)
 }
 
@@ -210,7 +222,8 @@ pub fn load_project(path: &Path) -> Result<Document, ExportError> {
     for pl in proj.layers {
         let img_bytes = b64_decode(&pl.image_png_b64)?;
         let img = image::load_from_memory(&img_bytes)?.to_rgba8();
-        if img.width() == 0 || img.height() == 0 || img.width() > MAX_DIM || img.height() > MAX_DIM {
+        if img.width() == 0 || img.height() == 0 || img.width() > MAX_DIM || img.height() > MAX_DIM
+        {
             return Err(ExportError::Invalid(format!(
                 "layer image dimensions out of bounds: {}x{}",
                 img.width(),
@@ -226,7 +239,9 @@ pub fn load_project(path: &Path) -> Result<Document, ExportError> {
             let mbytes = b64_decode(&mb64)?;
             let mask = image::load_from_memory(&mbytes)?.to_luma8();
             if mask.dimensions() != layer.image.dimensions() {
-                return Err(ExportError::Invalid("mask dimensions mismatch layer".into()));
+                return Err(ExportError::Invalid(
+                    "mask dimensions mismatch layer".into(),
+                ));
             }
             layer.set_mask(Some(mask));
         } else {
@@ -262,14 +277,20 @@ mod tests {
             ..Document::default()
         };
 
-        let mut l0 = Layer::new("Background", RgbaImage::from_pixel(24, 18, Rgba([10, 20, 30, 255])));
+        let mut l0 = Layer::new(
+            "Background",
+            RgbaImage::from_pixel(24, 18, Rgba([10, 20, 30, 255])),
+        );
         l0.adjustments.exposure = 0.65;
         l0.adjustments.grayscale = true;
         l0.adjustments.tone_curves.luminosity = vec![[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]];
         l0.set_mask(Some(GrayImage::from_pixel(24, 18, Luma([180]))));
         doc.layers.push(l0);
 
-        let mut l1 = Layer::new("Overlay", RgbaImage::from_pixel(24, 18, Rgba([200, 100, 50, 128])));
+        let mut l1 = Layer::new(
+            "Overlay",
+            RgbaImage::from_pixel(24, 18, Rgba([200, 100, 50, 128])),
+        );
         l1.blend_mode = BlendMode::Overlay;
         l1.opacity = 0.55;
         l1.visible = false;
@@ -286,8 +307,14 @@ mod tests {
         assert_eq!(loaded.base_size, (24, 18));
         assert_eq!(loaded.layers.len(), 2);
         assert_eq!(loaded.active_layer, 1);
-        assert_eq!(loaded.layers[0].image.get_pixel(5, 5), &Rgba([10, 20, 30, 255]));
-        assert_eq!(loaded.layers[0].mask.as_ref().unwrap().get_pixel(5, 5), &Luma([180]));
+        assert_eq!(
+            loaded.layers[0].image.get_pixel(5, 5),
+            &Rgba([10, 20, 30, 255])
+        );
+        assert_eq!(
+            loaded.layers[0].mask.as_ref().unwrap().get_pixel(5, 5),
+            &Luma([180])
+        );
         assert!((loaded.layers[0].adjustments.exposure - 0.65).abs() < 1e-4);
         assert!(loaded.layers[0].adjustments.grayscale);
         assert_eq!(loaded.layers[1].blend_mode, BlendMode::Overlay);
