@@ -2296,7 +2296,7 @@ dependencies = [
 
 [[package]]
 name = "miru-app"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "eframe",
  "egui",
@@ -2311,7 +2311,7 @@ dependencies = [
 
 [[package]]
 name = "miru-core"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "ab_glyph",
  "image",

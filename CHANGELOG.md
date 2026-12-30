@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (`main`)
+## v1.2.3 — 2026-12-31
 ### Added & Hardened
 - **2–4 Photo Side-by-Side Compare Mode (`V`) & `dhash64` Burst Grouping**:
   - Added synchronized-zoom/pan Compare Mode (`V`, remappable; `2`/`3`/`4` panes, drag/wheel pans and zooms all panes in lockstep, `Z` toggles Fit↔250%, per-pane sharpness `★鮮`, AI `%`, and 1-click Pick/Reject/Unrated/Edit).
