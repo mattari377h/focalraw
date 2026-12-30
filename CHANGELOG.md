@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.2.1 — 2026-12-30
+### Added & Improved
+- **Original App Icon (`S2`)**: Split-wipe `F` icon (`2048px 2×AA`) wired across runtime window (`ViewportBuilder::with_icon`), Linux (`.desktop` + `focalraw.png`), Windows (`focalraw.ico`), and macOS (`FocalRAW.icns` + `CFBundleIconFile`).
+- **macOS 11.0+ Intel Support**: Switched Intel Mac build from ORT `1.23.2` (`minos=13.4`) to official Microsoft ORT `1.19.2` (`minos=11.0`, `API 19`), verified on native `macos-26-intel`.
+- **Pure-Rust MCP Server (`focalraw --mcp`)**: Built-in stdio JSON-RPC 2.0 MCP server exposing 17 tools over the `127.0.0.1` loopback `0600` bearer-authenticated bridge (zero Python/Node required).
+- **Adobe XMP Sidecar, 16-bit Containers & Portable Project Format**:
+  - `.xmp` export/import (`crs:*` tags for Lightroom/ACR/darktable + lossless `focalraw:*` round-trip, 1 MB cap).
+  - `16-bit TIFF` / `16-bit PNG` container export (scaled from 8-bit internal layer buffer) and `WebP` / `.json` sidecar export.
+  - Self-contained `.focalraw` multi-layer lossless project save/load (PNG+mask base64, `128 MB / 16384px / 64-layer` caps, atomic `.tmp` rename).
+- **License-Audited Model Registry (`model_manager`)**: Pure-Rust FIPS 180-4 SHA-256 verification and explicit commercial-use flags (`SegFormer-B2` NVIDIA non-commercial & `LaMa` ambiguous marked user-supplied only / non-auto-download).
+- **Style Evaluation Harness (`style_eval`)**: Opt-in local `0600` JSONL `(ai_proposed, human_final)` delta logger for measuring manual edit reduction without storing paths or images.
+
 ## v1.2.0 — 2026-12-24
 ### Changed & Added
 - **Multi-Brand Pure-Rust RAW Upgrade (`rawloader 0.37` → `rawler 0.8.0`)**: Expanded camera database from **507 → 738 cameras** and supported extensions from **9 → 31** (`.CR3`, `.NEF`, `.NRW`, `.ARW`, `.RAF`, `.ORF`, `.RW2`, `.RWL`, `.PEF`, `.DNG`, `.SRW`, `.3FR`, `.FFF`, `.IIQ`, `.MRW`, `.X3F`, etc.).
