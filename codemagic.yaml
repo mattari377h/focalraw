@@ -76,3 +76,108 @@ workflows:
     artifacts:
       - out/FocalRAW-*-macos-arm64.zip
       - out/SHA256SUMS-macos-arm64.txt
+
+  focalraw-macos-x86_64:
+    name: FocalRAW macOS Intel (x86_64 + ORT 1.23.2)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      vars:
+        MACOSX_DEPLOYMENT_TARGET: "13.4"
+        ORT_VER: "1.23.2"
+    cache:
+      cache_paths:
+        - ~/.cargo/registry
+        - ~/.cargo/git
+        - target
+    scripts:
+      - name: Verify / Install Rust stable & x86_64-apple-darwin target
+        script: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install stable
+          rustup default stable
+          rustup target add x86_64-apple-darwin
+          rustc --version
+          cargo --version
+      - name: Fetch official Microsoft ONNX Runtime osx-x86_64 (1.23.2, API 23 >= 17)
+        script: |
+          set -euo pipefail
+          curl -fL -o /tmp/ort-x64.tgz "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime-osx-x86_64-${ORT_VER}.tgz"
+          rm -rf /tmp/ort-x64
+          mkdir -p /tmp/ort-x64
+          tar -xzf /tmp/ort-x64.tgz -C /tmp/ort-x64 --strip-components=1
+          ls -lh /tmp/ort-x64/lib/
+          lipo -info /tmp/ort-x64/lib/libonnxruntime.dylib
+          otool -D /tmp/ort-x64/lib/libonnxruntime.dylib
+      - name: Build release binary (x86_64-apple-darwin, dynamic ORT 1.23.2)
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export MACOSX_DEPLOYMENT_TARGET=13.4
+          export ORT_LIB_PATH=/tmp/ort-x64/lib
+          export ORT_PREFER_DYNAMIC_LINK=1
+          cargo build --release --target x86_64-apple-darwin --bin focalraw
+      - name: Bundle FocalRAW.app (x86_64 + bundled libonnxruntime), sign, verify & zip
+        script: |
+          set -euo pipefail
+          VER="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          APP="dist/FocalRAW.app"
+          rm -rf dist out
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" out
+          cp target/x86_64-apple-darwin/release/focalraw "$APP/Contents/MacOS/focalraw"
+          chmod +x "$APP/Contents/MacOS/focalraw"
+          # Bundle the real versioned dylib + preserve expected soname
+          ORT_REAL="$(find /tmp/ort-x64/lib -maxdepth 1 -type f -name 'libonnxruntime*.dylib' | head -n1)"
+          ORT_BASE="$(basename "$ORT_REAL")"
+          cp "$ORT_REAL" "$APP/Contents/MacOS/$ORT_BASE"
+          chmod 755 "$APP/Contents/MacOS/$ORT_BASE"
+          install_name_tool -id "@rpath/$ORT_BASE" "$APP/Contents/MacOS/$ORT_BASE"
+          # Repoint any reference inside focalraw to @rpath/$ORT_BASE and add @executable_path rpath
+          echo "=== BEFORE rpath patch ==="
+          otool -L "$APP/Contents/MacOS/focalraw"
+          OLD_REF="$(otool -L "$APP/Contents/MacOS/focalraw" | awk '/libonnxruntime/{print $1; exit}')"
+          if [ -n "$OLD_REF" ] && [ "$OLD_REF" != "@rpath/$ORT_BASE" ]; then
+            install_name_tool -change "$OLD_REF" "@rpath/$ORT_BASE" "$APP/Contents/MacOS/focalraw"
+          fi
+          install_name_tool -add_rpath "@executable_path" "$APP/Contents/MacOS/focalraw" 2>/dev/null || true
+          ln -sf "$ORT_BASE" "$APP/Contents/MacOS/libonnxruntime.dylib"
+          printf '%s\n' \
+            '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+            '<plist version="1.0">' \
+            '<dict>' \
+            '  <key>CFBundleName</key><string>FocalRAW</string>' \
+            '  <key>CFBundleDisplayName</key><string>FocalRAW</string>' \
+            '  <key>CFBundleIdentifier</key><string>io.github.mattari377h.focalraw</string>' \
+            '  <key>CFBundleExecutable</key><string>focalraw</string>' \
+            '  <key>CFBundlePackageType</key><string>APPL</string>' \
+            "  <key>CFBundleShortVersionString</key><string>${VER}</string>" \
+            "  <key>CFBundleVersion</key><string>${VER}</string>" \
+            '  <key>LSMinimumSystemVersion</key><string>13.4</string>' \
+            '  <key>NSHighResolutionCapable</key><true/>' \
+            '  <key>NSHumanReadableCopyright</key><string>MIT License</string>' \
+            '</dict>' \
+            '</plist>' > "$APP/Contents/Info.plist"
+          codesign --force --sign - "$APP/Contents/MacOS/$ORT_BASE"
+          codesign --force --deep --sign - "$APP"
+          echo "=== AFTER rpath patch ==="
+          lipo -info "$APP/Contents/MacOS/focalraw"
+          lipo -info "$APP/Contents/MacOS/$ORT_BASE"
+          otool -L "$APP/Contents/MacOS/focalraw"
+          if /usr/bin/pgrep oahd >/dev/null 2>&1 || [ -f /Library/Apple/usr/share/rosetta/rosetta ]; then
+            echo "=== Rosetta 2 --version smoke test ==="
+            arch -x86_64 "$APP/Contents/MacOS/focalraw" --version
+          else
+            echo "ROSETTA_NOT_INSTALLED (binary & dylib bundled/signed; runtime check needs Intel Mac or Rosetta)"
+          fi
+          ZIP="FocalRAW-v${VER}-macos-x86_64.zip"
+          (cd dist && ditto -c -k --keepParent FocalRAW.app "../out/${ZIP}")
+          (cd out && shasum -a 256 "${ZIP}" > SHA256SUMS-macos-x86_64.txt)
+          ls -lh out/
+          cat out/SHA256SUMS-macos-x86_64.txt
+    artifacts:
+      - out/FocalRAW-*-macos-x86_64.zip
+      - out/SHA256SUMS-macos-x86_64.txt
