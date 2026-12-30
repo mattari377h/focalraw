@@ -108,7 +108,7 @@ workflows:
           curl -fL -o /tmp/ort-x64.tgz "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime-osx-x86_64-${ORT_VER}.tgz"
           rm -rf /tmp/ort-x64
           mkdir -p /tmp/ort-x64
-          tar -xzf /tmp/ort-x64.tgz -C /tmp/ort-x64 --strip-components=2
+          tar -xzf /tmp/ort-x64.tgz -C /tmp/ort-x64 --strip-components=1
           ls -lh /tmp/ort-x64/lib/
           lipo -info /tmp/ort-x64/lib/libonnxruntime.dylib
           otool -D /tmp/ort-x64/lib/libonnxruntime.dylib
