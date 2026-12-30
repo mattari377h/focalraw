@@ -79,8 +79,10 @@ Live GUI recording (`ISNet 1024` / `De-halo` / `CLIPSeg` text select / `SegForme
   - **5 cutout modes**: `Auto`, `BiRefNet-lite HQ`, `ISNet 1024 (Fast HQ)`, `FocalRAW v4`, `Fast K-Means` (zero-model fallback).
   - **Selection & Cleanup**: `SegFormer-B2` class select, `CLIPSeg` text select, `MobileSAM` multi-click select (with strict-prefix `low_res_masks` reuse & positive-point-preserving island cleanup), Guided Filter edge refine, RGB edge de-halo, `LaMa` object removal.
   - **Optional models**: Place ONNX files in `$FOCALRAW_MODELS_DIR`, `<exe_dir>/models/`, or `~/.image_editor_data/models/`. Without models, FocalRAW launches immediately and uses `fast_kmeans`.
-- **Personal Edit Style Learning (`style_ai v3`)**: Learns your editable sliders and tone curve distribution per scene locally (`~/.image_editor_data/user_profiles/`, `0600`), supports style export/import and batch auto-edit.
-- **AI-Native Local Bridge**: Strictly `127.0.0.1` loopback with `0600` bearer token so humans and AI agents share the exact same live canvas.
+- **Personal Edit Style Learning (`style_ai v3`)**: Learns your editable sliders and tone curve distribution per scene locally (`~/.image_editor_data/user_profiles/`, `0600`), supports style export/import, batch auto-edit, and privacy-preserving `(ai_proposed, human_final)` delta logging (`style_eval`).
+- **Export & Project Formats**: JPEG (quality `50–100`), PNG (`8/16-bit`), TIFF (`8/16-bit` container from 8-bit base), WebP, **Adobe XMP sidecar (`.xmp`, `crs:*` + lossless `focalraw:*` round-trip)**, lossless metadata sidecar (`.json`), and self-contained multi-layer project files (**`.focalraw`**, PNG+mask lossless).
+- **AI-Native Local Bridge & MCP (`focalraw --mcp`)**: Strictly `127.0.0.1` loopback with `0600` bearer token so humans and AI agents share the exact same live canvas. Run `focalraw --mcp` for a pure-Rust stdio MCP server (17 tools, zero Python/Node).
+- **License-Audited Model Registry (`model_manager`)**: Flags `BiRefNet-lite` (MIT), `ISNet` (Apache-2.0 open weights), `MobileSAM` (Apache-2.0), `CLIPSeg` (MIT), and `FocalRAW v4` (MIT) as permissive; `SegFormer-B2` (NVIDIA non-commercial weights) and `LaMa` (ambiguous) are marked **user-supplied only / non-auto-download**.
 - **Bilingual UI (`JA / EN`)**: Instant toggle in the top bar, `--lang ja|en`, persistent preference.
 
 ## Keyboard Shortcuts

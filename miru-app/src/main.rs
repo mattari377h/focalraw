@@ -1,6 +1,7 @@
 mod app;
 mod bridge;
 mod i18n;
+mod mcp;
 mod updater;
 mod widgets;
 
@@ -19,9 +20,16 @@ fn main() -> eframe::Result<()> {
                 println!(
                     "FocalRAW v{}\n\n\
                      USAGE:\n  focalraw [OPTIONS] [FILES_OR_DIRS...]\n\n\
-                     OPTIONS:\n  --user <NAME>     Set active profile name (default: default)\n  --lang <ja|en>    Set UI language override (default: saved pref / ja)\n  -V, --version     Print version information\n  -h, --help        Print help information",
+                     OPTIONS:\n  --user <NAME>     Set active profile name (default: default)\n  --lang <ja|en>    Set UI language override (default: saved pref / ja)\n  --mcp             Run pure-Rust stdio MCP server connecting to running FocalRAW GUI\n  -V, --version     Print version information\n  -h, --help        Print help information",
                     env!("CARGO_PKG_VERSION")
                 );
+                return Ok(());
+            }
+            "--mcp" => {
+                let code = mcp::run_stdio();
+                if code != 0 {
+                    std::process::exit(code);
+                }
                 return Ok(());
             }
             "-V" | "--version" => {

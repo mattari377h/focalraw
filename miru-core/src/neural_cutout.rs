@@ -212,7 +212,7 @@ impl ModelInventory {
     }
 }
 
-fn candidate_model_dirs() -> Vec<PathBuf> {
+pub fn candidate_model_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(env_d) = std::env::var("FOCALRAW_MODELS_DIR") {
         let p = PathBuf::from(env_d);

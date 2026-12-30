@@ -117,7 +117,7 @@ pub fn user_data_dir() -> PathBuf {
     user_home_dir().join(".image_editor_data")
 }
 
-fn user_profile_dir() -> PathBuf {
+pub fn user_profile_dir() -> PathBuf {
     user_data_dir().join("user_profiles")
 }
 

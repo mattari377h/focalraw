@@ -303,6 +303,38 @@ impl MiruPhotoApp {
     }
 
     fn load_image_path(&mut self, path: &Path) {
+        if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("focalraw"))
+        {
+            match miru_core::project::load_project(path) {
+                Ok(doc) => {
+                    self.doc = doc;
+                    self.resize_w = self.doc.base_size.0;
+                    self.resize_h = self.doc.base_size.1;
+                    self.user_zoomed = false;
+                    self.pan = Vec2::ZERO;
+                    self.canvas_tex_rev = 0;
+                    self.orig_tex = None;
+                    self.active_preset = ColorPreset::Original;
+                    self.sam_points.clear();
+                    clear_sam_mask_cache();
+                    self.decode_note = None;
+                    self.status_msg = format!(
+                        "プロジェクト読込完了: {} ({}レイヤー, {}×{})",
+                        path.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+                        self.doc.layers.len(),
+                        self.doc.base_size.0,
+                        self.doc.base_size.1,
+                    );
+                }
+                Err(e) => {
+                    self.status_msg = format!("プロジェクト読込エラー: {e}");
+                }
+            }
+            return;
+        }
         let t0 = Instant::now();
         match decode_image_with_note(path, self.raw_mode) {
             Ok(decoded) => {
@@ -1536,7 +1568,18 @@ impl MiruPhotoApp {
                     .and_then(|v| v.as_u64())
                     .map(|v| v.clamp(50, 100) as u8)
                     .unwrap_or(self.jpeg_quality);
-                match export_document_with_quality(&mut self.doc, Path::new(p_str), q) {
+                let bd = req
+                    .payload
+                    .get("bit_depth")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| if v == 16 { 16u8 } else { 8u8 })
+                    .unwrap_or(8u8);
+                match miru_core::export::export_document_with_options(
+                    &mut self.doc,
+                    Path::new(p_str),
+                    q,
+                    bd,
+                ) {
                     Ok((w, h, bytes)) => {
                         let learned = self.doc.active_layer_ref().and_then(|l| {
                             if l.adjustments.is_noop() {
@@ -1555,11 +1598,99 @@ impl MiruPhotoApp {
                         });
                         (
                             200,
-                            json!({"ok": true, "path": p_str, "size": [w, h], "bytes": bytes, "quality": q, "style_learned": learned}),
+                            json!({"ok": true, "path": p_str, "size": [w, h], "bytes": bytes, "quality": q, "bit_depth": bd, "style_learned": learned}),
                         )
                     }
                     Err(e) => (400, json!({"ok": false, "error": e.to_string()})),
                 }
+            }
+            "export_xmp" => {
+                let Some(p_str) = req.payload.get("path").and_then(|v| v.as_str()) else {
+                    let _ = req.reply.send((400, json!({"ok": false, "error": "missing path"})));
+                    return;
+                };
+                if p_str.contains('\0') {
+                    (400, json!({"ok": false, "error": "null byte in path"}))
+                } else if let Some(l) = self.doc.active_layer_ref() {
+                    let src = self.doc.source_path.as_deref().map(Path::new);
+                    match miru_core::xmp::export_xmp_sidecar(&l.adjustments, src, Path::new(p_str)) {
+                        Ok(bytes) => (200, json!({"ok": true, "path": p_str, "bytes": bytes})),
+                        Err(e) => (400, json!({"ok": false, "error": e.to_string()})),
+                    }
+                } else {
+                    (400, json!({"ok": false, "error": "no active layer"}))
+                }
+            }
+            "import_xmp" => {
+                let Some(p_str) = req.payload.get("path").and_then(|v| v.as_str()) else {
+                    let _ = req.reply.send((400, json!({"ok": false, "error": "missing path"})));
+                    return;
+                };
+                if p_str.contains('\0') {
+                    (400, json!({"ok": false, "error": "null byte in path"}))
+                } else if self.doc.layers.is_empty() {
+                    (400, json!({"ok": false, "error": "no active layer"}))
+                } else {
+                    match miru_core::xmp::import_xmp_sidecar(Path::new(p_str)) {
+                        Ok(adj) => {
+                            self.doc.push_undo();
+                            if let Some(l) = self.doc.active_layer_mut() {
+                                l.adjustments = adj;
+                                l.bump_dirty();
+                            }
+                            self.doc.invalidate_composite();
+                            (200, self.build_state_json())
+                        }
+                        Err(e) => (400, json!({"ok": false, "error": e.to_string()})),
+                    }
+                }
+            }
+            "save_project" => {
+                let Some(p_str) = req.payload.get("path").and_then(|v| v.as_str()) else {
+                    let _ = req.reply.send((400, json!({"ok": false, "error": "missing path"})));
+                    return;
+                };
+                if p_str.contains('\0') {
+                    (400, json!({"ok": false, "error": "null byte in path"}))
+                } else {
+                    match miru_core::project::save_project(&self.doc, Path::new(p_str)) {
+                        Ok(bytes) => (
+                            200,
+                            json!({"ok": true, "path": p_str, "bytes": bytes, "layers": self.doc.layers.len()}),
+                        ),
+                        Err(e) => (400, json!({"ok": false, "error": e.to_string()})),
+                    }
+                }
+            }
+            "load_project" => {
+                let Some(p_str) = req.payload.get("path").and_then(|v| v.as_str()) else {
+                    let _ = req.reply.send((400, json!({"ok": false, "error": "missing path"})));
+                    return;
+                };
+                if p_str.contains('\0') {
+                    (400, json!({"ok": false, "error": "null byte in path"}))
+                } else {
+                    match miru_core::project::load_project(Path::new(p_str)) {
+                        Ok(doc) => {
+                            self.doc = doc;
+                            self.resize_w = self.doc.base_size.0;
+                            self.resize_h = self.doc.base_size.1;
+                            self.canvas_tex_rev = 0;
+                            self.orig_tex = None;
+                            (200, self.build_state_json())
+                        }
+                        Err(e) => (400, json!({"ok": false, "error": e.to_string()})),
+                    }
+                }
+            }
+            "model_status" => {
+                let dirs = miru_core::neural_cutout::candidate_model_dirs();
+                let list = miru_core::model_manager::list_model_status(&dirs);
+                (200, json!({"ok": true, "models_dir": miru_core::model_manager::default_models_dir().to_string_lossy(), "models": list}))
+            }
+            "style_eval_summary" => {
+                let sum = miru_core::style_eval::summarize_deltas(&self.username);
+                (200, json!({"ok": true, "summary": sum}))
             }
             "quit" => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1656,6 +1787,7 @@ impl MiruPhotoApp {
         if do_open {
             if let Some(file) = rfd::FileDialog::new()
                 .add_filter("Images", miru_core::raw::IMAGE_EXTENSIONS)
+                .add_filter("FocalRAW Project", &["focalraw"])
                 .pick_file()
             {
                 self.add_paths(vec![file.clone()], ctx);
@@ -1667,8 +1799,8 @@ impl MiruPhotoApp {
             if let Some(out) = rfd::FileDialog::new()
                 .set_file_name(&def_name)
                 .add_filter(
-                    "JPEG/PNG/TIFF/WebP",
-                    &["jpg", "jpeg", "png", "tif", "tiff", "webp"],
+                    "Images / XMP / Project",
+                    &["jpg", "jpeg", "png", "tif", "tiff", "webp", "xmp", "focalraw", "json"],
                 )
                 .save_file()
             {
@@ -1835,6 +1967,7 @@ impl eframe::App for MiruPhotoApp {
                     {
                         if let Some(file) = rfd::FileDialog::new()
                             .add_filter("Images", miru_core::raw::IMAGE_EXTENSIONS)
+                .add_filter("FocalRAW Project", &["focalraw"])
                             .pick_file()
                         {
                             self.add_paths(vec![file.clone()], ctx);
@@ -1848,8 +1981,8 @@ impl eframe::App for MiruPhotoApp {
                         if let Some(out) = rfd::FileDialog::new()
                             .set_file_name(&def_name)
                             .add_filter(
-                                "JPEG/PNG/TIFF/WebP",
-                                &["jpg", "jpeg", "png", "tif", "tiff", "webp"],
+                                "Images / XMP / Project",
+                                &["jpg", "jpeg", "png", "tif", "tiff", "webp", "xmp", "focalraw", "json"],
                             )
                             .save_file()
                         {
