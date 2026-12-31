@@ -453,6 +453,9 @@ impl MiruPhotoApp {
         self.active_folder_id = None;
         self.cull_filter = CullFilter::All;
         self.cull_active_path = None;
+        self.cull_compare_mode = false;
+        self.cull_selected.clear();
+        self.cull_select_anchor = None;
         self.cull_mode = true;
         self.dir_scan = Some(DirScanHandle::start(
             dir.clone(),
@@ -3317,8 +3320,12 @@ impl eframe::App for MiruPhotoApp {
                                 self.dir_scan = None;
                                 self.items.clear();
                                 self.cull_foreign_paths.clear();
+                                self.active_folder_id = None;
                                 self.cull_filter = CullFilter::All;
                                 self.cull_active_path = None;
+                                self.cull_compare_mode = false;
+                                self.cull_selected.clear();
+                                self.cull_select_anchor = None;
                             }
                         });
                     });
@@ -3588,7 +3595,9 @@ impl eframe::App for MiruPhotoApp {
                     }
                     if let Some(fid) = delete_folder_id {
                         self.cull_catalog.delete_folder(&fid);
-                        if self.cull_filter == CullFilter::Folder(fid) {
+                        if self.active_folder_id.as_deref() == Some(fid.as_str())
+                            || self.cull_filter == CullFilter::Folder(fid)
+                        {
                             self.close_virtual_folder(ctx);
                         }
                         self.mark_cull_dirty();
@@ -5137,15 +5146,15 @@ impl MiruPhotoApp {
                                         ui.horizontal(|ui| {
                                             let (st_lbl, st_fg) = match st {
                                                 CullStatus::Pick => (
-                                                    self.lang.t("採", "P"),
+                                                    self.lang.t("選", "S"),
                                                     Color32::from_rgb(0x4d, 0xb8, 0x76),
                                                 ),
                                                 CullStatus::Reject => (
-                                                    self.lang.t("不", "X"),
+                                                    self.lang.t("非", "X"),
                                                     Color32::from_rgb(0xc9, 0x5a, 0x5a),
                                                 ),
                                                 CullStatus::Unrated => {
-                                                    (self.lang.t("未", "-"), TEXT_MUTED)
+                                                    (self.lang.t("−", "-"), TEXT_MUTED)
                                                 }
                                             };
                                             ui.label(
@@ -6110,7 +6119,10 @@ impl MiruPhotoApp {
         let mut any_drag_start = false;
         let mut any_drag_stop = false;
 
-        let mut adj = self.doc.active_layer_ref().unwrap().adjustments.clone();
+        let Some(active_layer) = self.doc.active_layer_ref() else {
+            return;
+        };
+        let mut adj = active_layer.adjustments.clone();
 
         let en = self.lang == Lang::En;
         // 1-click Film / Color Presets
