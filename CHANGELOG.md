@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.4 — 2026-12-31
+### Fixed & Verified
+- **Unambiguous EXIF Timezone & `mtime` Timestamp Display (`culling.rs` / `culler.rs` / `app.rs`)**:
+  - Added `format_timestamp_label`, `parse_exif_datetime_header_with_offset`, and `fast_capture_timestamp_with_offset` (keeping existing public APIs backward-compatible).
+  - EXIF timestamps with `OffsetTime*` now display camera wall-clock time plus `±HH:MM [EXIF]` (e.g., `2026-12-30 10:00 +09:00 [EXIF]`), naive EXIF displays `[EXIF]`, and file `mtime` fallbacks explicitly display `UTC [mtime]`.
+  - Chronological sorting stays UTC-normalized; added `(UTC)` tooltip clarification on the `Here` / `ここ` start-filter button.
+- **Full Functional Re-Verification**: Verified `fmt --check`, `clippy -D warnings`, `miru-core --lib` `34/34`, `miru-app` `10/10`, and live GUI smoke checks (culling, grid, pure-Rust AI learner, `dHash64` burst grouping, 3-up sync compare `250%`, `キー設定` modal, `0600` persistence, and loopback bearer auth `401`/`401`/`200`).
+
 ## v1.2.3 — 2026-12-31
 ### Added & Hardened
 - **2–4 Photo Side-by-Side Compare Mode (`V`) & `dhash64` Burst Grouping**:
