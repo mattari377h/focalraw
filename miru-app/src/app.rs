@@ -1319,6 +1319,17 @@ impl MiruPhotoApp {
                                             applied.insert(k.clone(), json!(a.temperature));
                                         }
                                     }
+                                    "kelvin" => {
+                                        if let Some(f) = v.as_f64() {
+                                            let k_val = (f.round() as i32).clamp(3000, 10000);
+                                            a.temperature = kelvin_to_temp(k_val);
+                                            a.wb_gains = None;
+                                            applied.insert(
+                                                k.clone(),
+                                                json!(temp_to_kelvin(a.temperature)),
+                                            );
+                                        }
+                                    }
                                     "tint" => {
                                         if let Some(f) = v.as_f64() {
                                             a.tint = (f.round() as i32).clamp(-100, 100);
@@ -6265,15 +6276,75 @@ impl MiruPhotoApp {
             adj.temperature = te;
             clear_wb_gains = true;
         }
-        ui.label(
-            RichText::new(format!(
-                "  {}: {}K",
-                self.lang.t("推定色温度", "Est. Temp"),
-                6500 + te * 35
-            ))
-            .color(TEXT_MUTED)
-            .small(),
-        );
+        let mut kelvin = temp_to_kelvin(adj.temperature);
+        ui.horizontal(|ui| {
+            let lbl_resp = ui.add(
+                egui::Label::new(
+                    RichText::new(self.lang.t("色温度(K)", "Temp (K)"))
+                        .color(TEXT_MUTED)
+                        .small(),
+                )
+                .sense(Sense::click()),
+            );
+            if lbl_resp
+                .on_hover_text(self.lang.t(
+                    "ダブルクリックで 6500K にリセット（相対推定値）",
+                    "Double-click to reset to 6500K (estimated)",
+                ))
+                .double_clicked()
+            {
+                adj.temperature = 0;
+                clear_wb_gains = true;
+                dirty = true;
+                kelvin = 6500;
+            }
+            let dv = ui.add(
+                egui::DragValue::new(&mut kelvin)
+                    .range(3000..=10000)
+                    .speed(35.0)
+                    .suffix(" K"),
+            );
+            if dv.drag_started() {
+                any_drag_start = true;
+            }
+            if dv.changed() {
+                let nt = kelvin_to_temp(kelvin);
+                if nt != adj.temperature || adj.wb_gains.is_some() {
+                    adj.temperature = nt;
+                    clear_wb_gains = true;
+                    dirty = true;
+                }
+            }
+            if dv.drag_stopped() {
+                any_drag_stop = true;
+            }
+            for (pk, tip_ja, tip_en) in [
+                (3200, "電球 (3200K)", "Tungsten (3200K)"),
+                (5500, "太陽光 (5500K)", "Daylight (5500K)"),
+                (6500, "標準 (6500K)", "Standard (6500K)"),
+            ] {
+                let active = (temp_to_kelvin(adj.temperature) - pk).abs() <= 35;
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(format!("{pk}"))
+                                .color(if active { BG_BASE } else { TEXT_MUTED })
+                                .small(),
+                        )
+                        .fill(if active { ACCENT } else { BG_WIDGET }),
+                    )
+                    .on_hover_text(self.lang.t(tip_ja, tip_en))
+                    .clicked()
+                {
+                    if !self.slider_undo_pushed {
+                        self.doc.push_undo();
+                    }
+                    adj.temperature = kelvin_to_temp(pk);
+                    clear_wb_gains = true;
+                    dirty = true;
+                }
+            }
+        });
         let mut ti = adj.tint;
         if slider_row!(
             self.lang.t("色合い", "Tint"),
@@ -7597,8 +7668,36 @@ fn save_prefs(favs: &HashSet<PathBuf>, raw_mode: RawMode, jpeg_quality: u8, lang
     }
 }
 
+fn temp_to_kelvin(temp: i32) -> i32 {
+    (6500 + temp.clamp(-100, 100) * 35).clamp(3000, 10000)
+}
+
+fn kelvin_to_temp(kelvin: i32) -> i32 {
+    (((kelvin.clamp(3000, 10000) - 6500) as f32) / 35.0)
+        .round()
+        .clamp(-100.0, 100.0) as i32
+}
+
 fn default_shot_path() -> PathBuf {
     miru_core::style_ai::user_data_dir()
         .join("agent_shots")
         .join("latest_rs.png")
+}
+
+#[cfg(test)]
+mod kelvin_tests {
+    use super::*;
+
+    #[test]
+    fn kelvin_round_trips_and_clamps() {
+        assert_eq!(temp_to_kelvin(0), 6500);
+        assert_eq!(kelvin_to_temp(6500), 0);
+        assert_eq!(temp_to_kelvin(-100), 3000);
+        assert_eq!(kelvin_to_temp(3000), -100);
+        assert_eq!(temp_to_kelvin(100), 10000);
+        assert_eq!(kelvin_to_temp(10000), 100);
+        assert_eq!(kelvin_to_temp(1000), -100);
+        assert_eq!(kelvin_to_temp(25000), 100);
+        assert_eq!(temp_to_kelvin(kelvin_to_temp(5500)), 5485);
+    }
 }
