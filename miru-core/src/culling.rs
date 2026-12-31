@@ -567,6 +567,30 @@ pub fn format_timestamp(ts: i64) -> String {
     format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}")
 }
 
+/// Format a capture timestamp with an unambiguous timezone/source label for display.
+/// - EXIF with `OffsetTime*`: shows camera wall-clock time plus `±HH:MM [EXIF]`
+/// - EXIF without offset: shows camera naive time `[EXIF]`
+/// - File `mtime` fallback: shows `UTC [mtime]`
+pub fn format_timestamp_label(ts_utc: i64, is_exif: bool, offset_secs: Option<i64>) -> String {
+    if is_exif {
+        if let Some(off) = offset_secs {
+            let local_ts = ts_utc + off;
+            let sign = if off < 0 { '-' } else { '+' };
+            let abs = off.abs();
+            let oh = abs / 3_600;
+            let om = (abs % 3_600) / 60;
+            format!(
+                "{} {sign}{oh:02}:{om:02} [EXIF]",
+                format_timestamp(local_ts)
+            )
+        } else {
+            format!("{} [EXIF]", format_timestamp(ts_utc))
+        }
+    } else {
+        format!("{} UTC [mtime]", format_timestamp(ts_utc))
+    }
+}
+
 /// Parse user-entered start filter (`YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY-MM-DD HH:MM`, or
 /// `YYYY-MM-DD HH:MM:SS`). For date-only input, `end_of_day=true` maps to `23:59:59` so
 /// reverse chronological (`New→Old`) includes that entire day.
@@ -675,7 +699,7 @@ fn read_tiff_ascii_slice(bytes: &[u8], entry: usize, fcount: u32, le: bool) -> O
     }
 }
 
-fn parse_tiff_datetime(bytes: &[u8]) -> Option<i64> {
+fn parse_tiff_datetime(bytes: &[u8]) -> Option<(i64, Option<i64>)> {
     if bytes.len() < 8 {
         return None;
     }
@@ -761,16 +785,17 @@ fn parse_tiff_datetime(bytes: &[u8]) -> Option<i64> {
         }
     }
     if let Some(ts) = orig_dt {
-        Some(ts - orig_off.unwrap_or(0))
+        Some((ts - orig_off.unwrap_or(0), orig_off))
     } else if let Some(ts) = dig_dt {
-        Some(ts - dig_off.unwrap_or(0))
+        Some((ts - dig_off.unwrap_or(0), dig_off))
     } else {
-        mod_dt.map(|ts| ts - mod_off.unwrap_or(0))
+        mod_dt.map(|ts| (ts - mod_off.unwrap_or(0), mod_off))
     }
 }
 
-/// Extract EXIF `DateTimeOriginal` (or `DateTime`) from the first 64 KB of JPEG or TIFF/RAW bytes.
-pub fn parse_exif_datetime_header(bytes: &[u8]) -> Option<i64> {
+/// Extract EXIF `DateTimeOriginal` (or `DateTime`) and optional `OffsetTime*` (seconds)
+/// from the first 64 KB of JPEG or TIFF/RAW bytes. Returns `(utc_epoch_secs, offset_secs)`.
+pub fn parse_exif_datetime_header_with_offset(bytes: &[u8]) -> Option<(i64, Option<i64>)> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
         let mut i = 2usize;
         while i + 4 <= bytes.len() {
@@ -795,15 +820,20 @@ pub fn parse_exif_datetime_header(bytes: &[u8]) -> Option<i64> {
     parse_tiff_datetime(bytes)
 }
 
-/// Fast capture timestamp lookup: reads at most the first 64 KB for EXIF date,
-/// falling back to file mtime. Returns `(timestamp_secs, is_exif)`.
-pub fn fast_capture_timestamp(path: &Path) -> (i64, bool) {
+/// Extract EXIF `DateTimeOriginal` (or `DateTime`) from the first 64 KB of JPEG or TIFF/RAW bytes.
+pub fn parse_exif_datetime_header(bytes: &[u8]) -> Option<i64> {
+    parse_exif_datetime_header_with_offset(bytes).map(|(ts, _)| ts)
+}
+
+/// Fast capture timestamp lookup with optional EXIF timezone offset.
+/// Returns `(utc_timestamp_secs, is_exif, offset_secs)`.
+pub fn fast_capture_timestamp_with_offset(path: &Path) -> (i64, bool, Option<i64>) {
     use std::io::Read;
     if let Ok(mut f) = fs::File::open(path) {
         let mut buf = vec![0u8; HEADER_READ_LIMIT];
         if let Ok(n) = f.read(&mut buf) {
-            if let Some(ts) = parse_exif_datetime_header(&buf[..n]) {
-                return (ts, true);
+            if let Some((ts, off)) = parse_exif_datetime_header_with_offset(&buf[..n]) {
+                return (ts, true, off);
             }
         }
     }
@@ -813,7 +843,14 @@ pub fn fast_capture_timestamp(path: &Path) -> (i64, bool) {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    (mtime, false)
+    (mtime, false, None)
+}
+
+/// Fast capture timestamp lookup: reads at most the first 64 KB for EXIF date,
+/// falling back to file mtime. Returns `(timestamp_secs, is_exif)`.
+pub fn fast_capture_timestamp(path: &Path) -> (i64, bool) {
+    let (ts, is_exif, _) = fast_capture_timestamp_with_offset(path);
+    (ts, is_exif)
 }
 
 /// Compare two items according to `order` (with filename tie-breaking for stability).
@@ -1060,19 +1097,33 @@ mod tests {
         };
 
         let jst = build(b"2026:11:03 08:15:42\0", b"+09:00\0");
+        let (jst_ts, jst_off) = parse_exif_datetime_header_with_offset(&jst).unwrap();
+        assert_eq!(format_timestamp(jst_ts), "2026-11-02 23:15");
         assert_eq!(
-            format_timestamp(parse_exif_datetime_header(&jst).unwrap()),
-            "2026-11-02 23:15"
+            format_timestamp_label(jst_ts, true, jst_off),
+            "2026-11-03 08:15 +09:00 [EXIF]"
         );
         let est = build(b"2026:11:03 08:15:42\0", b"-05:00\0");
+        let (est_ts, est_off) = parse_exif_datetime_header_with_offset(&est).unwrap();
+        assert_eq!(format_timestamp(est_ts), "2026-11-03 13:15");
         assert_eq!(
-            format_timestamp(parse_exif_datetime_header(&est).unwrap()),
-            "2026-11-03 13:15"
+            format_timestamp_label(est_ts, true, est_off),
+            "2026-11-03 08:15 -05:00 [EXIF]"
         );
         let utc = build(b"2026:11:03 08:15:42\0", b"Z\0");
+        let (utc_ts, utc_off) = parse_exif_datetime_header_with_offset(&utc).unwrap();
+        assert_eq!(format_timestamp(utc_ts), "2026-11-03 08:15");
         assert_eq!(
-            format_timestamp(parse_exif_datetime_header(&utc).unwrap()),
-            "2026-11-03 08:15"
+            format_timestamp_label(utc_ts, true, utc_off),
+            "2026-11-03 08:15 +00:00 [EXIF]"
+        );
+        assert_eq!(
+            format_timestamp_label(utc_ts, true, None),
+            "2026-11-03 08:15 [EXIF]"
+        );
+        assert_eq!(
+            format_timestamp_label(utc_ts, false, None),
+            "2026-11-03 08:15 UTC [mtime]"
         );
         assert_eq!(parse_exif_offset_secs(b"+14:00\0"), Some(14 * 3600));
         assert_eq!(parse_exif_offset_secs(b"+14:30\0"), None);

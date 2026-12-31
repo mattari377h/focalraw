@@ -19,9 +19,9 @@ use miru_core::cull_ai::{
     CullFeatures, MIN_SAMPLES_PER_CLASS,
 };
 use miru_core::culling::{
-    cmp_order, compute_nav_target, compute_post_rate_target, fast_capture_timestamp,
-    format_timestamp, matches_status_filter, parse_start_filter, passes_start_filter, CullCatalog,
-    CullFilter, CullStatus, SortOrder,
+    cmp_order, compute_nav_target, compute_post_rate_target, fast_capture_timestamp_with_offset,
+    format_timestamp, format_timestamp_label, matches_status_filter, parse_start_filter,
+    passes_start_filter, CullCatalog, CullFilter, CullStatus, SortOrder,
 };
 use miru_core::export::export_document_with_quality;
 use miru_core::model::{Adjustments, BlendMode, CurveChannel, Document, Layer, RawMode};
@@ -82,6 +82,7 @@ struct ThumbItem {
     texture: Option<TextureHandle>,
     capture_ts: i64,
     ts_is_exif: bool,
+    ts_offset_secs: Option<i64>,
     cull_features: Option<CullFeatures>,
     dhash: Option<u64>,
 }
@@ -370,19 +371,23 @@ impl MiruPhotoApp {
     }
 
     fn add_paths(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
-        let entries: Vec<(PathBuf, i64, bool)> = paths
+        let entries: Vec<(PathBuf, i64, bool, Option<i64>)> = paths
             .into_iter()
             .map(|p| {
-                let (ts, is_exif) = fast_capture_timestamp(&p);
-                (p, ts, is_exif)
+                let (ts, is_exif, off) = fast_capture_timestamp_with_offset(&p);
+                (p, ts, is_exif, off)
             })
             .collect();
         self.add_paths_with_ts(entries, ctx);
     }
 
-    fn add_paths_with_ts(&mut self, entries: Vec<(PathBuf, i64, bool)>, ctx: &egui::Context) {
+    fn add_paths_with_ts(
+        &mut self,
+        entries: Vec<(PathBuf, i64, bool, Option<i64>)>,
+        ctx: &egui::Context,
+    ) {
         let mut new_paths = Vec::new();
-        for (p, capture_ts, ts_is_exif) in entries {
+        for (p, capture_ts, ts_is_exif, ts_offset_secs) in entries {
             if self.items.iter().any(|it| it.path == p) {
                 continue;
             }
@@ -397,6 +402,7 @@ impl MiruPhotoApp {
                 texture: None,
                 capture_ts,
                 ts_is_exif,
+                ts_offset_secs,
                 cull_features: None,
                 dhash: None,
             });
@@ -482,7 +488,7 @@ impl MiruPhotoApp {
         for b in batches {
             let tuples = b
                 .into_iter()
-                .map(|e| (e.path, e.ts_secs, e.is_exif))
+                .map(|e| (e.path, e.ts_secs, e.is_exif, e.tz_offset_secs))
                 .collect();
             self.add_paths_with_ts(tuples, ctx);
             added_any = true;
@@ -2945,8 +2951,8 @@ impl eframe::App for MiruPhotoApp {
                                 if ui
                                     .small_button(self.lang.t("ここ", "Here"))
                                     .on_hover_text(self.lang.t(
-                                        "現在の写真の日時から開始",
-                                        "Start from active photo's timestamp",
+                                        "現在の写真の日時から開始 (UTC)",
+                                        "Start from active photo's timestamp (UTC)",
                                     ))
                                     .clicked()
                                 {
@@ -4931,10 +4937,7 @@ impl MiruPhotoApp {
         let hit = self.cull_cache.request(ctx, &vis, &active);
         let it_ref = self.items.iter().find(|x| x.path == active);
         let ts_label = it_ref
-            .map(|x| {
-                let tag = if x.ts_is_exif { "EXIF" } else { "mtime" };
-                format!("{} [{tag}]", format_timestamp(x.capture_ts))
-            })
+            .map(|x| format_timestamp_label(x.capture_ts, x.ts_is_exif, x.ts_offset_secs))
             .unwrap_or_default();
         let thumb_fallback = it_ref.and_then(|x| x.texture.clone());
         let active_pred = if self.cull_ai_show_scores && self.cull_ai.is_mature() {

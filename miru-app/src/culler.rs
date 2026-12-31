@@ -1,6 +1,6 @@
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use image::RgbaImage;
-use miru_core::culling::{cmp_order, fast_capture_timestamp, SortOrder};
+use miru_core::culling::{cmp_order, fast_capture_timestamp_with_offset, SortOrder};
 use miru_core::raw::{decode_fast_preview, is_supported_image};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -15,6 +15,7 @@ pub struct ScannedEntry {
     pub path: PathBuf,
     pub ts_secs: i64,
     pub is_exif: bool,
+    pub tz_offset_secs: Option<i64>,
 }
 
 pub enum ScanEvent {
@@ -79,11 +80,12 @@ impl DirScanHandle {
                 if cancel_bg.load(Ordering::Relaxed) {
                     return;
                 }
-                let (ts_secs, is_exif) = fast_capture_timestamp(&p);
+                let (ts_secs, is_exif, tz_offset_secs) = fast_capture_timestamp_with_offset(&p);
                 batch.push(ScannedEntry {
                     path: p,
                     ts_secs,
                     is_exif,
+                    tz_offset_secs,
                 });
                 done += 1;
                 // Deliver the very first 4 items immediately so culling starts with zero wait.
