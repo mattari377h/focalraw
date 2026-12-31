@@ -1,0 +1,102 @@
+name: 不具合報告・デバッグ協力 / Bug Report
+description: 機種名・スペック環境・起きた現象を報告します / Report a bug with your device specs and steps to reproduce
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ご報告ありがとうございます！下の項目を入力すると原因特定がスムーズになります。
+        **プライバシー注意:** 個人情報（本名・ユーザー名を含む `/home/...` 等）や非公開写真は貼らないでください。
+
+  - type: input
+    id: version
+    attributes:
+      label: FocalRAW バージョン / Version
+      description: ダウンロードした Release タグやアプリ表記（例: v1.2.4）
+      placeholder: v1.2.4
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os_arch
+    attributes:
+      label: OS・アーキテクチャ / OS & Architecture
+      options:
+        - Windows 10 / 11 (x86_64)
+        - Linux (X11 / OpenGL, x86_64)
+        - macOS 11+ (Apple Silicon / ARM64)
+        - macOS 11+ (Intel / x86_64)
+        - その他 / Other
+    validations:
+      required: true
+
+  - type: input
+    id: os_detail
+    attributes:
+      label: OS 詳細バージョン / OS Version
+      placeholder: "例: Windows 11 24H2 / Ubuntu 24.04 / macOS 15.2"
+    validations:
+      required: false
+
+  - type: input
+    id: device_model
+    attributes:
+      label: 機種名 / Device Model
+      description: ノートPC名・デスクトップ構成名など
+      placeholder: "例: ThinkPad E14 Gen 2 / MacBook Air M2 / 自作PC"
+    validations:
+      required: true
+
+  - type: input
+    id: specs
+    attributes:
+      label: スペック環境 (CPU / RAM / GPU) / Hardware Specs
+      placeholder: "例: Core i5-1135G7 / 16GB / Intel Iris Xe (or RTX 4060)"
+    validations:
+      required: true
+
+  - type: input
+    id: file_format
+    attributes:
+      label: 対象ファイル形式・サイズ / File Format & Size (任意)
+      placeholder: "例: Nikon Z6 NEF (~25MB) / CR3 / JPEG / フォルダ内100枚"
+    validations:
+      required: false
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: 何が起きたか・再現手順 / What Happened & Steps to Reproduce
+      description: どの画面（選別 / グリッド / 仮想フォルダ / 現像 / 書き出し / キー設定）で、何をしたらどうなったかを記載してください
+      placeholder: |
+        1. ○○フォルダを開く
+        2. ○○ボタンをクリック
+        3. 画面が固まった / 表示が崩れた / 終了した など
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 本来期待した動作 / Expected Behavior (任意)
+      placeholder: "例: 選択した写真だけ切り替わってほしかった"
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: エラーメッセージ・ログ・スクショ / Logs or Screenshots (任意)
+      description: ユーザー名やフルパスが含まれる場合は伏せ字にして貼り付けてください
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: privacy_confirm
+    attributes:
+      label: プライバシー確認 / Privacy Check
+      options:
+        - label: 個人情報・認証情報・非公開画像が含まれていないことを確認しました / No personal data, credentials, or private photos are included.
+          required: true

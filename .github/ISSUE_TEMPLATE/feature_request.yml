@@ -1,0 +1,34 @@
+name: 機能要望・改善提案 / Feature Request
+description: 欲しい機能やUI/UX改善のアイデアを送ります / Suggest a new feature or UX improvement
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: 対象エリア / Area
+      options:
+        - 選別・仮想フォルダ・グリッド / Culling & Virtual Folders
+        - 現像・編集・書き出し / Edit & Export
+        - AI 切り抜き・学習機能 / Local AI & Learning
+        - キー設定・UI/UX / Keymap & UI/UX
+        - RAW 対応・性能 / RAW Support & Performance
+        - その他 / Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: 提案内容・背景 / Proposal & Use Case
+      placeholder: どんな作業のときに、どんな機能や操作があると嬉しいか教えてください
+    validations:
+      required: true
+
+  - type: input
+    id: os_arch
+    attributes:
+      label: 利用環境 (OS / 機種名) / Environment (任意)
+      placeholder: "例: Linux Ubuntu 24.04 / MacBook Pro M2"
+    validations:
+      required: false

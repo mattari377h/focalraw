@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Releases (Download)
+    url: https://github.com/mattari377h/focalraw/releases
+    about: 最新版バイナリ (Windows / Linux / macOS ARM64・Intel) のダウンロード

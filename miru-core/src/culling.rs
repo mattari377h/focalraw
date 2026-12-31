@@ -62,12 +62,12 @@ impl CullStatus {
 
     pub fn label(self, en: bool) -> &'static str {
         match (self, en) {
-            (Self::Unrated, false) => "未選別",
-            (Self::Unrated, true) => "Unrated",
-            (Self::Pick, false) => "採用",
-            (Self::Pick, true) => "Pick",
-            (Self::Reject, false) => "不採用",
-            (Self::Reject, true) => "Reject",
+            (Self::Unrated, false) => "非選択",
+            (Self::Unrated, true) => "Unselected",
+            (Self::Pick, false) => "選択",
+            (Self::Pick, true) => "Selected",
+            (Self::Reject, false) => "非採用",
+            (Self::Reject, true) => "Rejected",
         }
     }
 }
@@ -76,8 +76,11 @@ impl CullStatus {
 pub struct VirtualFolder {
     pub id: String,
     pub name: String,
-    /// Non-destructive path references to original image files (never moved or copied).
+    /// Non-destructive path references to original image files (synced with `Pick` entries).
     pub paths: Vec<PathBuf>,
+    /// Per-folder 3-state selection map (`Pick`=選択, `Unrated`=非選択, `Reject`=非採用).
+    #[serde(default)]
+    pub statuses: BTreeMap<String, CullStatus>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -349,6 +352,7 @@ impl CullCatalog {
             id: id.clone(),
             name,
             paths: Vec::new(),
+            statuses: BTreeMap::new(),
         });
         Ok(id)
     }
@@ -385,35 +389,104 @@ impl CullCatalog {
             .is_some_and(|f| f.paths.iter().any(|p| p == path))
     }
 
+    /// Per-folder 3-state status (`Pick`=選択, `Unrated`=非選択, `Reject`=非採用).
+    /// Legacy folders storing paths only treat those entries as `Pick`.
+    pub fn folder_status_of(&self, id: &str, path: &Path) -> CullStatus {
+        let Some(folder) = self.folder(id) else {
+            return CullStatus::Unrated;
+        };
+        let key = path_key(path);
+        if let Some(st) = folder.statuses.get(&key) {
+            *st
+        } else if folder.paths.iter().any(|p| p == path) {
+            CullStatus::Pick
+        } else {
+            CullStatus::Unrated
+        }
+    }
+
+    /// Update a photo's 3-state status inside virtual folder `id` and keep `paths`
+    /// synchronized with `Pick` (`選択`) entries for export/backward compatibility.
+    pub fn set_folder_status(&mut self, id: &str, path: &Path, status: CullStatus) -> bool {
+        let prev = self.folder_status_of(id, path);
+        let Some(folder) = self.folders.iter_mut().find(|f| f.id == id) else {
+            return false;
+        };
+        let key = path_key(path);
+        match status {
+            CullStatus::Unrated => {
+                folder.statuses.remove(&key);
+                folder.paths.retain(|p| p != path);
+            }
+            CullStatus::Pick => {
+                folder.statuses.insert(key, CullStatus::Pick);
+                if !folder.paths.iter().any(|p| p == path) {
+                    folder.paths.push(path.to_path_buf());
+                }
+            }
+            CullStatus::Reject => {
+                folder.statuses.insert(key, CullStatus::Reject);
+                folder.paths.retain(|p| p != path);
+            }
+        }
+        prev != status
+    }
+
+    pub fn folder_counts_for<'a>(
+        &self,
+        id: &str,
+        paths: impl Iterator<Item = &'a Path>,
+    ) -> CullCounts {
+        let mut c = CullCounts::default();
+        for p in paths {
+            c.total += 1;
+            match self.folder_status_of(id, p) {
+                CullStatus::Unrated => c.unrated += 1,
+                CullStatus::Pick => c.pick += 1,
+                CullStatus::Reject => c.reject += 1,
+            }
+        }
+        c
+    }
+
     pub fn add_to_folder(&mut self, id: &str, path: &Path) -> bool {
         let Some(folder) = self.folders.iter_mut().find(|f| f.id == id) else {
             return false;
         };
-        if folder.paths.iter().any(|p| p == path) {
-            return false;
+        let key = path_key(path);
+        let was_in = folder.paths.iter().any(|p| p == path);
+        folder.statuses.insert(key, CullStatus::Pick);
+        if was_in {
+            false
+        } else {
+            folder.paths.push(path.to_path_buf());
+            true
         }
-        folder.paths.push(path.to_path_buf());
-        true
     }
 
     pub fn remove_from_folder(&mut self, id: &str, path: &Path) -> bool {
         let Some(folder) = self.folders.iter_mut().find(|f| f.id == id) else {
             return false;
         };
+        let key = path_key(path);
+        let rm_s = folder.statuses.remove(&key).is_some();
         let before = folder.paths.len();
         folder.paths.retain(|p| p != path);
-        folder.paths.len() != before
+        rm_s || folder.paths.len() != before
     }
 
     /// Toggle membership of `path` in virtual folder `id`.
     /// Returns `Some(true)` if added, `Some(false)` if removed, `None` if folder not found.
     pub fn toggle_in_folder(&mut self, id: &str, path: &Path) -> Option<bool> {
         let folder = self.folders.iter_mut().find(|f| f.id == id)?;
+        let key = path_key(path);
         if let Some(idx) = folder.paths.iter().position(|p| p == path) {
             folder.paths.remove(idx);
+            folder.statuses.remove(&key);
             Some(false)
         } else {
             folder.paths.push(path.to_path_buf());
+            folder.statuses.insert(key, CullStatus::Pick);
             Some(true)
         }
     }
@@ -430,6 +503,7 @@ impl CullCatalog {
         };
         let mut added = 0usize;
         for p in picked {
+            folder.statuses.insert(path_key(&p), CullStatus::Pick);
             if !folder.paths.iter().any(|existing| existing == &p) {
                 folder.paths.push(p);
                 added += 1;
@@ -1128,5 +1202,50 @@ mod tests {
         assert_eq!(parse_exif_offset_secs(b"+14:00\0"), Some(14 * 3600));
         assert_eq!(parse_exif_offset_secs(b"+14:30\0"), None);
         assert_eq!(parse_exif_offset_secs(b"+09:60\0"), None);
+    }
+
+    #[test]
+    fn per_folder_three_state_selection_and_legacy_compat() {
+        let mut cat = CullCatalog::default();
+        let f1 = cat.create_folder("納品").unwrap();
+        let f2 = cat.create_folder("SNS").unwrap();
+        let p1 = PathBuf::from("/tmp/a.jpg");
+        let p2 = PathBuf::from("/tmp/b.jpg");
+
+        // Independent 3-state selection per folder
+        assert!(cat.set_folder_status(&f1, &p1, CullStatus::Pick));
+        assert!(cat.set_folder_status(&f1, &p2, CullStatus::Reject));
+        assert!(cat.set_folder_status(&f2, &p1, CullStatus::Reject));
+        assert!(cat.set_folder_status(&f2, &p2, CullStatus::Pick));
+
+        assert_eq!(cat.folder_status_of(&f1, &p1), CullStatus::Pick);
+        assert_eq!(cat.folder_status_of(&f1, &p2), CullStatus::Reject);
+        assert_eq!(cat.folder_status_of(&f2, &p1), CullStatus::Reject);
+        assert_eq!(cat.folder_status_of(&f2, &p2), CullStatus::Pick);
+        assert_eq!(cat.folder(&f1).unwrap().paths, vec![p1.clone()]);
+        assert_eq!(cat.folder(&f2).unwrap().paths, vec![p2.clone()]);
+
+        // Unselected removes from paths & statuses cleanly
+        assert!(cat.set_folder_status(&f1, &p1, CullStatus::Unrated));
+        assert_eq!(cat.folder_status_of(&f1, &p1), CullStatus::Unrated);
+        assert!(cat.folder(&f1).unwrap().paths.is_empty());
+
+        let counts = cat.folder_counts_for(&f2, [p1.as_path(), p2.as_path()].into_iter());
+        assert_eq!(
+            counts,
+            CullCounts {
+                total: 2,
+                unrated: 0,
+                pick: 1,
+                reject: 1
+            }
+        );
+
+        // Legacy JSON (no `statuses` field) treats `paths` as Pick
+        let legacy =
+            r#"{"version":1,"folders":[{"id":"f_9","name":"old","paths":["/tmp/a.jpg"]}]}"#;
+        let parsed: CullCatalog = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.folder_status_of("f_9", &p1), CullStatus::Pick);
+        assert_eq!(parsed.folder_status_of("f_9", &p2), CullStatus::Unrated);
     }
 }
