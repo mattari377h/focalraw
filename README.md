@@ -4,34 +4,37 @@ Fast, local-first, **AI-native** desktop photo & RAW editor written in pure Rust
 No Python runtime. No cloud upload. No telemetry. **Japanese & English (`JA / EN`) built in.**
 
 <p align="center">
-  <a href="https://github.com/mattari377h/focalraw/releases/tag/v1.2.2"><strong>⬇ Download v1.2.2 (Windows / Linux / macOS 11.0+ ARM64 & Intel)</strong></a>
+  <a href="https://github.com/mattari377h/focalraw/releases/tag/v1.2.5"><strong>⬇ Download v1.2.5 (Windows / Linux / macOS 11.0+ ARM64 & Intel)</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://youtu.be/fOkiqr7mIUI">Watch Launch Video</a>
   &nbsp;·&nbsp;
   <a href="#features">Features</a>
   &nbsp;·&nbsp;
   <a href="#os-別ダウンロード導入手順--download-by-os">Install</a>
   &nbsp;·&nbsp;
-  <a href="#technical-details--詳細ベンチマーク">Benchmarks</a>
+  <a href="https://github.com/mattari377h/focalraw/issues/new?template=bug_report.yml">Bug Report</a>
 </p>
 
 ![FocalRAW Split-Wipe Before/After on 90.5MP CC0 Mt. Fuji](docs/hero_split_fuji.png)
 
 ## OS 別ダウンロード・導入手順 / Download by OS
 
-[**GitHub Releases (`v1.2.2` Pre-release)**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.2) — **GitHub ログイン不要・単層アーカイブで展開してすぐ使えます。**
+[**GitHub Releases (`v1.2.5` Pre-release)**](https://github.com/mattari377h/focalraw/releases/tag/v1.2.5) — **GitHub ログイン不要・単層アーカイブで展開してすぐ使えます。**
 
 | OS | CPU | Download File | Size | Status |
 | --- | --- | --- | ---: | --- |
-| **Windows 10 / 11** | `x86_64` | [`FocalRAW-v1.2.2-windows-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-windows-x86_64.zip) | 17.8 MB | PE32+ x86-64 + `S2` `.ico` (CI verified) |
-| **Linux** (X11 / OpenGL) | `x86_64` | [`FocalRAW-v1.2.2-linux-x86_64.tar.gz`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-linux-x86_64.tar.gz) | 22.7 MB | `--version` OK + `.desktop` / `S2` `.png` |
-| **macOS 11.0+** (Apple Silicon) | `arm64` | [`FocalRAW-v1.2.2-macos-arm64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-macos-arm64.zip) | 17.3 MB | `minos=11.0`, ORT `1.19.2`, `--version` OK (GUI untested) |
-| **macOS 11.0+** (Intel) | `x86_64` | [`FocalRAW-v1.2.2-macos-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/FocalRAW-v1.2.2-macos-x86_64.zip) | 19.8 MB | `x86_64`, `minos=11.0`, ORT `1.19.2`, Rosetta `--version` OK (GUI untested) |
+| **Windows 10 / 11** | `x86_64` | [`FocalRAW-v1.2.5-windows-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.5/FocalRAW-v1.2.5-windows-x86_64.zip) | 18.3 MB | PE32+ x86-64 + `S2` `.ico` (CI verified) |
+| **Linux** (X11 / OpenGL) | `x86_64` | [`FocalRAW-v1.2.5-linux-x86_64.tar.gz`](https://github.com/mattari377h/focalraw/releases/download/v1.2.5/FocalRAW-v1.2.5-linux-x86_64.tar.gz) | 22.6 MB | `--version` OK + `.desktop` / `S2` `.png` |
+| **macOS 11.0+** (Apple Silicon) | `arm64` | [`FocalRAW-v1.2.5-macos-arm64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.5/FocalRAW-v1.2.5-macos-arm64.zip) | 17.7 MB | `minos=11.0`, ORT `1.19.2`, `--version` OK (GUI untested) |
+| **macOS 11.0+** (Intel) | `x86_64` | [`FocalRAW-v1.2.5-macos-x86_64.zip`](https://github.com/mattari377h/focalraw/releases/download/v1.2.5/FocalRAW-v1.2.5-macos-x86_64.zip) | 20.3 MB | `x86_64`, `minos=11.0`, ORT `1.19.2`, Rosetta `--version` OK (GUI untested) |
 
-> Checksums: [`SHA256SUMS.txt`](https://github.com/mattari377h/focalraw/releases/download/v1.2.2/SHA256SUMS.txt) · 32-bit `x86` is not supported.
+> Checksums: [`SHA256SUMS.txt`](https://github.com/mattari377h/focalraw/releases/download/v1.2.5/SHA256SUMS.txt) · 32-bit `x86` is not supported.  
+> **Feedback / Bug Reports:** [Bug Report Form (device / specs / steps)](https://github.com/mattari377h/focalraw/issues/new?template=bug_report.yml) · [Feature Request](https://github.com/mattari377h/focalraw/issues/new?template=feature_request.yml)
 
 <details>
 <summary><strong>Windows 導入手順</strong></summary>
 
-1. `FocalRAW-v1.2.2-windows-x86_64.zip` を展開。
+1. `FocalRAW-v1.2.5-windows-x86_64.zip` を展開。
 2. **`focalraw.exe`** をダブルクリック（単一バイナリ・追加 DLL / Python 不要、`Yu Gothic` / `Meiryo` 自動読込）。
 3. 設定・学習プロファイル・AI モデルは `%USERPROFILE%\.image_editor_data\` に保存されます。
 </details>
@@ -41,7 +44,7 @@ No Python runtime. No cloud upload. No telemetry. **Japanese & English (`JA / EN
 
 1. 展開して実行（実行権限 `+x` 保持済み、`FocalRAW.desktop` 同梱）：
    ```bash
-   tar -xzf FocalRAW-v1.2.2-linux-x86_64.tar.gz
+   tar -xzf FocalRAW-v1.2.5-linux-x86_64.tar.gz
    ./FocalRAW-linux-x86_64/focalraw
    ```
 2. ソースビルドする場合：
@@ -75,8 +78,8 @@ Live GUI recording (`ISNet 1024` / `De-halo` / `CLIPSeg` text select / `SegForme
 ## Features
 
 - **Fast RAW & Photo Editing**: Pure-Rust `rawler 0.8.0` (**738 cameras**, `.CR3`, `.NEF`, `.ARW`, `.RAF`, `.ORF`, `.RW2`, `.PEF`, `.DNG`, etc.), 12 adjustments, 1-click presets, 5-channel tone curve, WB eyedropper + loupe, Split-Wipe (`S`), layers & 6 blend modes, crop/rotate/flip/resize, brush/eraser/healing/text.
-- **Fast Non-Destructive Culling / Selection (`C`)**: Pick (`P`/`↑`), Reject (`X`/`↓`/`Del`), and Unrated (`U`/`Bksp`) with zero file moves or copies. **Multi-column Grid View (`G`)** with resize slider, `Shift`/`Ctrl+Click` multi-select bulk rating & virtual-folder assignment, **2–4 Photo Side-by-Side Compare Mode (`V`)** with synchronized zoom/pan, **`dhash64` Burst Grouping** (`厳/中/緩`, `★最鮮鋭` badge & 1-click burst compare), sharpness indicator (`鮮`), virtual folders (`1`–`9`, `0600` UTF-8 path-list export), progressive `<=64 KB` EXIF header scan (`DateTimeOriginal` + `OffsetTimeOriginal` UTC normalization), `96 MiB` fast-RAW read guard, 2-thread priority prefetch cache, and atomic `0600` catalog (`culling_catalog.json` + `.bak` + corrupt-file overwrite lock).
-- **Local Cull AI Learner (`cull_ai.rs`)**: Pure-Rust L2-regularized logistic learner over 10 interpretable quality features (sharpness, center sharpness, brightness, contrast, saturation, highlight/shadow clip, warmth, edge density, exposure balance) + `dhash64` helper. Click **`AI選別を学習` / `Train AI`** to store SHA-256-hashed labels (`~/.image_editor_data/cull_ai_profile.json`, zero raw paths saved, `0600` atomic backup & corrupt lock), inspect honest leave-one-out accuracy (`>=3` Picks & `>=3` Rejects required), view `AI %` badges, and optionally pre-sort **unrated-only** photos.
+- **Fast Non-Destructive Culling / Selection (`C`)**: Selected (`選択`, `P`/`↑`), Rejected (`非採用`, `X`/`↓`/`Del`), and Unselected (`非選択`, `U`/`Bksp`) with zero file moves or copies. **Per-folder independent 3-state selection**: switching virtual folders (`1`–`9` or full-row click) keeps all parent photos visible with each folder's own colors, while **Edit Mode (`② 現像`) automatically shows only `Selected` photos** in the active scope. **Multi-column Grid View (`G`)** (`選`/`非`/`−` badges, resize slider, `Shift`/`Ctrl+Click` bulk rating & `フォルダ ▼` assignment), **2–4 Photo Side-by-Side Compare Mode (`V`)** with synchronized zoom/pan, **`dhash64` Burst Grouping** (`厳/中/緩`, `★最鮮鋭` badge & 1-click burst compare), sharpness indicator (`鮮`), `0600` UTF-8 path-list export, progressive `<=64 KB` EXIF header scan (`DateTimeOriginal` + `OffsetTime*` wall-clock display & `UTC [mtime]` labeling), `96 MiB` fast-RAW read guard, 2-thread priority prefetch cache, and atomic `0600` catalog (`culling_catalog.json` + `.bak` + corrupt-file overwrite lock).
+- **Local Cull AI Learner (`cull_ai.rs`)**: Pure-Rust L2-regularized logistic learner over 10 interpretable quality features (sharpness, center sharpness, brightness, contrast, saturation, highlight/shadow clip, warmth, edge density, exposure balance) + `dhash64` helper. Click **`AI学習` / `Train AI`** to store SHA-256-hashed labels (`~/.image_editor_data/cull_ai_profile.json`, zero raw paths saved, `0600` atomic backup & corrupt lock), inspect honest leave-one-out accuracy (`>=3` Selected & `>=3` Rejected required), view `AI %` badges, and optionally pre-sort **unselected-only** photos.
 - **Offline AI Cutout & Editing (`ort`, zero Python)**:
   - **5 cutout modes**: `Auto`, `BiRefNet-lite HQ`, `ISNet 1024 (Fast HQ)`, `FocalRAW v4`, `Fast K-Means` (zero-model fallback).
   - **Selection & Cleanup**: `SegFormer-B2` class select, `CLIPSeg` text select, `MobileSAM` multi-click select (with strict-prefix `low_res_masks` reuse & positive-point-preserving island cleanup), Guided Filter edge refine, RGB edge de-halo, `LaMa` object removal.
